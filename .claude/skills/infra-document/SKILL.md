@@ -3,10 +3,15 @@ name: infra-document
 description: 'Stage 5 of the DevOps pipeline. Generate a living infrastructure document for an environment — derives the architecture from the actual Terraform module wiring + spec, writes docs/infrastructure.md, one or more editable docs/diagrams/infra*.drawio (AWS-grouped, or built-in stencils for a non-AWS stack; splits a dense stack into focused per-plane views when a single diagram would overlap) gated by a shipped stencil/geometry validator, auto-exports each to PNG (drawio CLI) and vision-checks the render(s) (Mermaid mirror only as fallback when export is impossible), plus a top-level README.md entry point. STOPS at human gate G5; never commits.'
 disable-model-invocation: true
 allowed-tools: Read, Glob, Grep, Bash, Write, Edit
-argument-hint: '[env-dir]'
+argument-hint: '[env-dir] [--offload]'
 ---
 
 # Infra Document — Stage 5 (Living infrastructure documentation)
+
+> **`--offload` (optional).** If `$ARGUMENTS` contains `--offload`, read `offload.md` in this
+> skill's base directory and follow **that** instead of the phases below: it runs this whole
+> stage in a separate headless process on the offload token, and this session only presents
+> Gate G5. Without the flag, ignore this note — nothing below changes.
 
 Produce the single source-of-truth document for an environment's infrastructure, plus an editable
 architecture diagram. This is a **living document**: re-run it whenever the infra changes so the
