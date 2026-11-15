@@ -103,7 +103,7 @@ Workflow, not spec. The learner should see **what to do with which tool**, not a
 Replace the `{{…}}` placeholders in the template's NotebookLM and Gemini instructions with subject-specific values; the K8s values are given as examples. Keep the rules verbatim, including:
 - `sure:` / `guess:` and *Confident errors*;
 - the Vietnamese-help rule (or the learner's own language);
-- the scope rule (`SCOPE:` line; other topics as one-line black boxes and a *Later* list; mixed drills only over learned modules);
+- the scope rule (`SCOPE:` line; "go one level deeper" only inside the module; other topics as one-line black boxes and a *Later* list; `out of scope` to pull an engine back; mixed drills only over learned modules);
 - the four-list `DEBRIEF` with NotebookLM's printed handover card (no *Next* line);
 - `VERIFY` quoting the deciding sentence;
 - the `[Current practice, …]` label on `Upgrades`.

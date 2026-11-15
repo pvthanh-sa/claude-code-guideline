@@ -10,7 +10,7 @@
 - Never use *Search the web for new sources* in this notebook, and never **Convert to source** a note.
 - When an answer or a grade surprises you, click its citation number and read the passage.
 - Don't click the suggested questions NotebookLM shows under a reply: they make it explain the answer instead of asking you.
-- Stay inside the module you are on. The `SCOPE:` line at the top of its Trace prompt keeps NotebookLM there, and the handover card keeps Gemini there. A mechanism marked "a later topic" belongs to its own module: leave it until then.
+- Stay inside the module you are on. The `SCOPE:` line at the top of its Trace prompt keeps NotebookLM there, and the handover card keeps Gemini there. A mechanism marked "a later topic" belongs to its own module: leave it until then. If either engine drifts into another module anyway, send `out of scope`: it parks that thread under *Later* and returns to your module.
 - Review by testing yourself, never by rereading or re-listening. It should feel hard: struggling to recall is what builds memory.
 - At each one-month review, ask Claude Code to fold the checked facts from `For Gemini & docs` into the docs, then run the sync script, do what its to-do list says, and clear the list with `--uploaded`.
 
