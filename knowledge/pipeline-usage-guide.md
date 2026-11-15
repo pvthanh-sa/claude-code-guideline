@@ -945,8 +945,16 @@ afterwards: a child that reports success without its files being there is report
 > document, two diagrams, their re-exported PNGs and the README, and no code file touched.
 > Typed in a live session on 2026-11-15 (`--only cost --offload`): 6 minutes, estimate $2.58, G4
 > presented in the calling session, which read the skill text, the instructions for this mode, the
-> summary and the first 45 lines of the report. A full `--deep` review has not been measured
-> through this path yet.
+> summary and the first 45 lines of the report. A full single-pass review (three reviewers, with a
+> baseline) wrote its report after 23 minutes: 589k tokens across the reviewer agents, every
+> reviewer returned, no command refused. `--deep` and `--live` have not been measured through
+> this path yet.
+
+> **`--live` is checked before it starts.** The launcher verifies a valid AWS session for the
+> read-only profile and for the terraform backend profile, and refuses to start when one has
+> expired — inline you would log in mid-run, headless nobody can. Reads under the read-only
+> profile are pre-approved for the same reason. Add `--dry-run` in front of `--` on the launcher
+> to see every pre-flight result without starting anything.
 
 > **A run limited with `--only` is reported as complete, with its scope spelled out.** The summary
 > carries a `scope:` line naming the reviewers that ran and the ones that were **not examined**,

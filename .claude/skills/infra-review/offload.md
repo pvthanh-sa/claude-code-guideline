@@ -25,8 +25,10 @@ bash "$RUN" --stage infra-review --project "$(git rev-parse --show-toplevel)" --
 - The child's main loop runs on `opus[1m]` at effort `xhigh`; the reviewer agents keep the models
   their definitions name. If the user asks for another model or effort for this run, put
   `OFFLOAD_MODEL=<model> OFFLOAD_EFFORT=<level>` in front of `bash "$RUN"`.
-- With `--live`, the child needs working AWS credentials for the read-only profile, exactly as an
-  inline run would. If you already know they have expired, say so before starting.
+- With `--live`, the runner checks before starting that both AWS profiles have a valid session —
+  the read-only one from `.mcp.json` and the backend one terraform uses for the drift check — and
+  refuses to start, naming the profile, when one has expired. Nobody can log in for a headless
+  run once it is under way, so relay that message and let the user log in and run again.
 - Tell the user in two lines: what was started, and that you will be told when it ends. Then end
   your turn. Do not poll the log and do not sleep; the harness notifies you when the command exits.
 
@@ -46,6 +48,7 @@ The runner has already checked the disk rather than the child's word. Go by its 
 | Runner says | What it means | What you do |
 |---|---|---|
 | `COMPLETE`, `scope: full` | Every reviewer for this stack ran; the report is on disk. | Show the report header, then Gate G4. |
+| `COMPLETE — WITH n REFUSED COMMAND(S)` | The run finished, but n commands that an inline run would have asked the user to approve were refused, so it may have seen less. | Name each refused command. Say whether it matters: a refused read in the live pass or inside a reviewer means reduced coverage. Then proceed as for the matching row above, and offer to run again once the command is allowed. |
 | `COMPLETE`, `scope: LIMITED (by --only)` | The run did what was asked, and `--only` left some reviewers out on purpose. This is the expected result of `--only`, not a failure. | Show the report header; say plainly which sources were **not examined** and that this is no go/no-go for the stack; then Gate G4 for what was reviewed; then offer the follow-up run for the rest. |
 | `PARTIAL`, or `scope: LIMITED (NOT by request)` | Something that was asked for did not finish. The child kept `docs/reviews/.partial-<env>.json`. | Say which sources ran and which did not. Offer to run the same command with `--offload` again: it resumes from the partial file. Present G4 only if the user wants to act on what is there. |
 | `INCOMPLETE` | The child claimed success but its report is missing or older than the run. | Treat as a failure. Show the runner's lines. |

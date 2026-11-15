@@ -48,6 +48,12 @@ likely to change.
 - Write and Edit are refused for code and configuration file types: `.tf`, `.tfvars`, `.hcl`,
   `.yml`, `.yaml`, `.sh`, `.py`, `.js`, `.ts`, `.tpl` and `.j2`.
 - The Bash verbs that change git history, Terraform state or cloud resources are denied.
+  Reading stays possible: `terraform plan`, `terraform state list` and `terraform state show`
+  work as they do inline (the `--live` pass needs them); `state pull`, which prints the state,
+  does not.
+- With `--live`, raw `aws` reads under the project's read-only profile are pre-approved, and the
+  full-access backend profile is refused for raw `aws` calls. Inline you would approve those
+  reads one by one; headless there is nobody to ask, and a refused read is a thinner live pass.
 - For `/infra-review`, the launcher runs the skill's Phase 0 (workflow script check) itself,
   before any token is spent, and gives the child read access to the directory holding the
   workflow script. Without that access the child's `scriptPath` call is refused as "outside the
@@ -66,7 +72,11 @@ scope: LIMITED (by --only) — ran cost; NOT EXAMINED: security, infra — this 
 - `COMPLETE` means the run did everything it was asked to. A review limited with `--only` is
   complete; its `scope:` line says what was left unexamined, and its recommendation is `partial`.
 - `PARTIAL` means something that was asked for did not finish.
+- `COMPLETE — WITH n REFUSED COMMAND(S)` means it finished, but n commands that an inline run
+  would have asked you to approve were refused. The run may have seen less than an inline one;
+  the summary names the commands.
 - `INCOMPLETE` means the child said it was done but the launcher did not find its files on disk.
+- `in 23m10s (model time 21m40s)`: wall-clock time, and the part of it the model was working.
 - `output files verified on disk` is the launcher's own check, not the child's claim.
 
 The Bash fence is a list, not a proof. It stops a slip; it would not stop a determined shell
@@ -93,7 +103,7 @@ are the record of what the run cost and did. The stage's own files (`docs/review
 | `CLAUDE_OFFLOAD_ENVFILE` | `~/.claude-review.env` | File holding the token |
 | `OFFLOAD_MODEL` | `opus[1m]` | Model of the child's main loop. Reviewer agents keep their own. |
 | `OFFLOAD_EFFORT` | `xhigh` | Effort of the child's main loop |
-| `OFFLOAD_TIMEOUT_SECONDS` | `7200` | Wall-clock limit; the child gets SIGINT |
+| `OFFLOAD_TIMEOUT_SECONDS` | `10800` | Wall-clock limit; the child gets SIGINT |
 | `CLAUDE_OFFLOAD_STATE_DIR` | `~/.local/state/claude-offload` | Where results and logs go |
 
 ## Things to know
@@ -105,7 +115,18 @@ are the record of what the run cost and did. The stage's own files (`docs/review
 - **Credentials that outrank the token are removed** from the child's environment
   (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_PROFILE`, the Bedrock/Vertex/Foundry
   switches). An invalid token fails with 401; it never falls back to your own login.
-- **`--live` still needs AWS credentials** in the shell that starts the run.
+- **`--live` needs valid AWS sessions before it starts.** The launcher checks the read-only
+  profile from `.mcp.json` and the backend profile from `<target>/backend-*.hcl`, and refuses to
+  start, naming the profile, when either session has expired. Inline you would log in when the
+  first call failed; a headless run cannot wait for you.
+- **See what a run would do without starting it:** add `--dry-run` before `--`. Every pre-flight
+  check runs (stage, workflow script, AWS sessions for `--live`) and nothing is launched.
+- **The child must not start its own "wait" commands.** Measured 2026-11-15: a full review wrote
+  its report after 23 minutes, then the process stayed open 68 more because the child had started
+  a background watcher to wait for the workflow. The headless contract now forbids that. If a
+  run's wall-clock time is far above its model time, look for this.
+- **The file can be edited while a run is in progress.** The script is one brace group, so bash
+  has read all of it before it starts.
 - **Whose token.** Anthropic documents `setup-token` for a subscriber's own scripts and CI. Use a
   token whose account is meant for this work.
 

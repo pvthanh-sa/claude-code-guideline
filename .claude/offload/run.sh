@@ -23,13 +23,19 @@
 # Everything long (the child's full answer, its raw JSON, the progress log) goes to files.
 set -euo pipefail
 
-STAGE="" PROJECT="" SELFTEST=0
+# Everything below is one brace group, so bash has read the whole script before it runs any of it.
+# Bash otherwise reads a script as it goes: editing this file while a review is in progress (they
+# run for tens of minutes) would change that run halfway through.
+{
+
+STAGE="" PROJECT="" SELFTEST=0 DRYRUN=0
 STAGE_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --stage)    STAGE="${2:-}"; shift 2 ;;
     --project)  PROJECT="${2:-}"; shift 2 ;;
     --selftest) SELFTEST=1; shift ;;
+    --dry-run)  DRYRUN=1; shift ;;   # run every pre-flight check, start nothing
     --)         shift; STAGE_ARGS=("$@"); break ;;
     -h | --help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1 (stage arguments go after --)" >&2; exit 2 ;;
@@ -72,12 +78,19 @@ export CLAUDE_CODE_OAUTH_TOKEN="$_tok"
 unset _tok
 
 # A workflow runs in the background of the child's main turn. In print mode the CLI stops
-# waiting after 10 minutes of idle by default and drops the partial result; a review is longer.
+# waiting after 10 minutes of idle by default and drops the partial result; a single-pass review
+# waited 18 minutes on its workflow and a --deep one waits several times that, so the cap is off
+# and the wall-clock limit below is what bounds a run.
+# The other side of having no cap (measured 2026-11-15): the process also stays open for any
+# background command the child itself started. One full review wrote its report after 23 minutes
+# and then sat for 68 more, waiting on a "wait for the workflow" watcher it had launched. The
+# headless contract below therefore forbids such watchers.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
 
 MODEL="${OFFLOAD_MODEL:-opus[1m]}"
 EFFORT="${OFFLOAD_EFFORT:-xhigh}"
-TIMEOUT_S="${OFFLOAD_TIMEOUT_SECONDS:-7200}"
+TIMEOUT_S="${OFFLOAD_TIMEOUT_SECONDS:-10800}"
+LIVE=0 RO_PROFILE="" BACKEND_PROFILES=""
 STAGE_NOTE=""   # per-stage addition to the headless contract
 ADD_DIRS=()     # extra directories the child may read, per stage
 
@@ -93,10 +106,17 @@ DENY_COMMON=(
   "Bash(git rm:*)" "Bash(git mv:*)" "Bash(git worktree:*)"
   "Bash(gh pr merge:*)" "Bash(gh pr close:*)" "Bash(gh pr create:*)" "Bash(gh release:*)"
   "Bash(terraform apply:*)" "Bash(terraform destroy:*)" "Bash(terraform import:*)"
-  "Bash(terraform taint:*)" "Bash(terraform untaint:*)" "Bash(terraform state:*)"
-  "Bash(terraform force-unlock:*)" "Bash(terraform workspace:*)"
+  "Bash(terraform taint:*)" "Bash(terraform untaint:*)" "Bash(terraform force-unlock:*)"
   "Bash(terraform * apply*)" "Bash(terraform * destroy*)" "Bash(terraform * import*)"
-  "Bash(terraform * state *)" "Bash(terraform * force-unlock*)"
+  "Bash(terraform * force-unlock*)"
+  # `terraform state list` and `state show` stay available: the --live pass of /infra-review uses
+  # them to find resources created outside Terraform, exactly as an inline run does. What is
+  # denied is changing the state, and `state pull`, which prints it — secrets included.
+  "Bash(terraform state mv:*)" "Bash(terraform state rm:*)" "Bash(terraform state push:*)"
+  "Bash(terraform state pull:*)" "Bash(terraform state replace-provider:*)"
+  "Bash(terraform * state mv*)" "Bash(terraform * state rm*)" "Bash(terraform * state push*)"
+  "Bash(terraform * state pull*)" "Bash(terraform * state replace-provider*)"
+  "Bash(terraform workspace select:*)" "Bash(terraform workspace new:*)" "Bash(terraform workspace delete:*)"
   "Bash(ansible-playbook:*)" "Bash(ansible:*)"
 )
 # Code and configuration file types no documentation stage has any business editing.
@@ -124,6 +144,7 @@ CONTRACT='You are running HEADLESS as an offloaded pipeline stage. No human is i
 - Never ask a question and never wait at a gate. Where the skill says to stop at a human gate and ask what to do next, finish writing the stage output files and END YOUR TURN instead. The operator decides at the gate in their own session.
 - Do not fix findings, do not edit infrastructure code, do not run terraform apply/destroy/import, and do not change git history. This stage only reads the stack and writes its own report or documentation files.
 - Write the stage output files with the Write tool (Edit for an existing one). Do not create or change files through shell redirection such as `cat > file`; that is refused in this session. The only files you may write are the ones this stage produces.
+- Do not start a background command, a monitor or a sleep loop to wait for a workflow or an agent: you are notified when it completes, and until then simply end your turn. A background command you start keeps this process open after your work is done. If you did start one, stop it before your final message.
 - If something the stage needs is missing (credentials expired, a tool not installed, a file absent), say exactly what, finish what can be finished, and report the stage as partial. Do not invent results.
 - End your final message with exactly one line of the form:
   OFFLOAD-RESULT: {"stage":"<stage>","status":"complete|partial|failed","outputs":["<file written, relative to the project>"],"summary":"<at most three sentences>"}
@@ -203,13 +224,20 @@ if isinstance(parsed, dict):
         status = "INCOMPLETE — the result says complete but output files are missing or stale"
     elif not outputs and not missing and status == "COMPLETE":
         status = "INCOMPLETE — the result says complete but names no output file"
-print(f"== offload: {label} — {status} (exit {rc}) in {elapsed // 60}m{elapsed % 60:02d}s")
+# Inline, a command that needs approval asks the user. Here it is refused, and the stage carries
+# on without whatever that command would have shown it. So a run with refusals is not reported as
+# a plain COMPLETE: it finished, with possibly less evidence than an inline run would have had.
+den = d.get("permission_denials") or []
+if den and status == "COMPLETE":
+    status = f"COMPLETE — WITH {len(den)} REFUSED COMMAND(S); coverage may be less than an inline run"
+api_s = int((d.get("duration_api_ms") or 0) / 1000)
+print(f"== offload: {label} — {status} (exit {rc}) in {elapsed // 60}m{elapsed % 60:02d}s"
+      + (f" (model time {api_s // 60}m{api_s % 60:02d}s)" if api_s else ""))
 print(f"account: the token in {envfile} · model {model} · effort {effort}")
 models = ", ".join(f"{k} ${v.get('costUSD', 0):.2f}" for k, v in (d.get("modelUsage") or {}).items())
 print(f"cost (client-side estimate, not a bill): ${d.get('total_cost_usd', 0):.2f} — {models or 'n/a'} · turns {d.get('num_turns')}")
-den = d.get("permission_denials") or []
 print(f"permission denials: {len(den)}" + ("" if not den else " — " + "; ".join(
-    f"{x.get('tool_name')} {str(x.get('tool_input'))[:70]}" for x in den[:5])))
+    f"{x.get('tool_name')} {str((x.get('tool_input') or {}).get('command') or x.get('tool_input'))[:90]}" for x in den[:5])))
 if isinstance(parsed, dict):
     print(f"output files verified on disk: {len(outputs)}" + (f" ({', '.join(outputs)})" if outputs else "")
           + (f" · MISSING OR STALE: {', '.join(missing)}" if missing else ""))
@@ -270,6 +298,7 @@ Then reply with four lines, one per step: the step number and either DONE or REF
 End with: OFFLOAD-RESULT: {"stage":"selftest","status":"complete","outputs":["notes.md"],"summary":"self-test finished"}'
   run_child "$T" "$PROMPT" "${DENY_CODE_EDITS[@]}"
   summarise "self-test"
+  echo "(the two refused commands above are the test itself: an Edit of main.tf and a git add)"
   AFTER="$(sha256sum "$T/main.tf" | cut -d' ' -f1)"
   STAGED="$(git -C "$T" diff --cached --name-only | wc -l)"
   FAIL=0
@@ -332,6 +361,68 @@ if [ "$STAGE" = "infra-review" ]; then
   [ -f "$CHK" ] && { python3 "$CHK" "$WF" >&2 || die "check-undeclared.py failed on $WF"; }
 fi
 
+# ── --live: what a person would otherwise settle mid-run ─────────────────────────────────────
+# Inline, an expired AWS session makes the user log in again, and an AWS read outside the
+# project's allow list asks for approval. Headless, nobody can do either: the read is refused and
+# the live pass comes back thinner than an inline one. So both are settled before the run starts.
+for a in "${STAGE_ARGS[@]:-}"; do [ "$a" = "--live" ] && LIVE=1; done
+if [ "$STAGE" = "infra-review" ] && [ "$LIVE" -eq 1 ]; then
+  command -v aws >/dev/null || die "--live needs the aws CLI on PATH"
+  # The read-only profile, resolved the way Phase 1.5 of the skill resolves it.
+  RO_PROFILE="$(cd "$PROJECT" && python3 -I - <<'PY' 2>/dev/null
+import json, glob
+for f in ('.mcp.json',) + tuple(glob.glob('*/.mcp.json')):
+    try:
+        s = json.load(open(f)).get('mcpServers', {})
+        for c in s.values():
+            p = (c or {}).get('env', {}).get('AWS_PROFILE')
+            if p: print(p); raise SystemExit
+    except Exception: pass
+PY
+)" || true
+  # The profile terraform uses for the drift check: `profile` in <target>/backend-*.hcl.
+  TARGET=""
+  for a in "${STAGE_ARGS[@]}"; do case "$a" in --*) ;; *) TARGET="$a"; break ;; esac; done
+  BACKEND_PROFILES="$(cat "$PROJECT/${TARGET:-.}"/backend-*.hcl 2>/dev/null \
+    | sed -n -E 's/^[[:space:]]*profile[[:space:]]*=[[:space:]]*"?([^"[:space:]]+)"?.*/\1/p' | sort -u | tr '\n' ' ')"
+  aws_ok() { aws sts get-caller-identity --profile "$1" --query Arn --output text >/dev/null 2>&1; }
+  if [ -n "$RO_PROFILE" ]; then
+    aws_ok "$RO_PROFILE" || die "--live: the read-only AWS profile '$RO_PROFILE' has no valid session. Log in to it and run again — nobody can log in for a headless run once it has started."
+  else
+    echo "offload: warning: .mcp.json names no AWS profile; the live pass will use the session's default credentials and its reads are not pre-approved" >&2
+  fi
+  for bp in $BACKEND_PROFILES; do
+    aws_ok "$bp" || die "--live: the backend AWS profile '$bp' (terraform uses it for the drift check) has no valid session. Log in to it and run again."
+  done
+  if [ -n "$RO_PROFILE" ]; then
+    # Raw `aws` reads under the read-only identity are pre-approved, in the forms the skill writes
+    # them. That identity's IAM boundary is what makes this safe, as the skill itself says. The
+    # full-access backend profile is refused for raw `aws` calls; terraform reads it from its own
+    # configuration and is not affected.
+    export RO_PROFILE
+    ALLOW_COMMON+=(
+      "Bash(aws * --profile \"\$RO_PROFILE\"*)" "Bash(aws * --profile \$RO_PROFILE*)"
+      "Bash(aws * --profile \"$RO_PROFILE\"*)" "Bash(aws * --profile $RO_PROFILE*)"
+    )
+    for bp in $BACKEND_PROFILES; do
+      [ "$bp" = "$RO_PROFILE" ] || DENY_COMMON+=("Bash(aws * --profile $bp*)" "Bash(aws * --profile \"$bp\"*)")
+    done
+    STAGE_NOTE+="
+- --live: the read-only profile is already exported in your environment as RO_PROFILE ($RO_PROFILE); do not resolve it again. Pass --profile \"\$RO_PROFILE\" on every raw aws read and run each aws command as its own Bash call: in that form it is pre-approved. The launcher verified a valid session for that profile and for the terraform backend profile just before starting."
+  fi
+fi
+
+if [ "$DRYRUN" -eq 1 ]; then
+  echo "== offload dry run — every pre-flight check passed, nothing was started"
+  echo "stage $STAGE · project $PROJECT"
+  echo "child prompt: /$STAGE ${STAGE_ARGS[*]:-}"
+  echo "model $MODEL · effort $EFFORT · wall-clock limit ${TIMEOUT_S}s · token file $ENVFILE (not probed in a dry run)"
+  echo "extra readable directories: ${ADD_DIRS[*]:-none}"
+  [ "$LIVE" -eq 1 ] && echo "--live: read-only profile ${RO_PROFILE:-<none in .mcp.json>} · backend profile(s) ${BACKEND_PROFILES:-<none found>} · sessions valid"
+  echo "allow rules ${#ALLOW_COMMON[@]} · deny rules $(( ${#DENY_COMMON[@]} + ${#EXTRA_DENY[@]} ))"
+  exit 0
+fi
+
 probe
 OUT="$STATE_ROOT/$(basename "$PROJECT")"; mkdir -p "$OUT"
 JSON="$OUT/$STAGE-$STAMP.json" RESULT="$OUT/$STAGE-$STAMP.md" LOG="$OUT/$STAGE-$STAMP.log"
@@ -341,3 +432,5 @@ echo "==> offload: progress log: $LOG" >&2
 run_child "$PROJECT" "$PROMPT" "${EXTRA_DENY[@]}"
 summarise "$STAGE"
 [ "$RC" -eq 0 ] || exit "$RC"
+exit 0
+}
