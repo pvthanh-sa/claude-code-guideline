@@ -172,7 +172,7 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 | NotebookLM | Audio Overview: Deep Dive, Short, with the docs' diagram open | Core | Worked example; narration with a diagram beats either alone |
 | NotebookLM | Join | Optional | One hop confuses the learner |
 | NotebookLM | Notes, Save to note | Core | `Weak links` is the only progress record |
-| NotebookLM | Quiz + Explain | Core | Scenario retrieval at every review, with feedback |
+| NotebookLM | Quiz + Explain | Core | Scenario retrieval at every review, with feedback. Question types: Short Answer, Multiple Select, Multiple Choice; not Fill in the Blank, which tests terms |
 | NotebookLM | Flashcards + Explain | Core | Successive relearning of the `Weak links` lines at every review |
 | NotebookLM | Delete chat history | Optional | Start of a new module, after `DEBRIEF` is saved |
 | NotebookLM | Data Table | Optional, once | Failure matrix after the module covering most components; paper first |
@@ -211,6 +211,7 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 - **Predict, then observe, then explain** (White & Gunstone, 1992): `PREDICT`.
 - **Comparing cases builds transferable ideas** (analogical encoding: Gentner, Loewenstein & Thompson, 2003): the lab against current practice.
 - **Spaced, repeated retrieval makes memory last** (Cepeda et al., 2006; successive relearning: Rawson & Dunlosky, 2011); dropping an item after one correct recall hurts retention (Karpicke & Roediger, 2008): three reviews, and ✓ marks until three correct recalls.
+- **Producing an answer beats recognising one** (short-answer vs multiple-choice tests with feedback: Kang, McDermott & Roediger, 2007): Short Answer first among the Quiz question types.
 - **High-confidence errors are the ones corrected best** (hypercorrection: Butterfield & Metcalfe, 2001): `sure:` and *Confident errors*.
 - **Smooth explanations make learners overconfident** (Dunlosky & Rawson, 2012); **delayed judgements are accurate** (Nelson & Dunlosky, 1991): predicted vs actual quiz scores, next week's blank redraw.
 - **Sleep consolidates new memories** (Diekelmann & Born, 2010): the first review comes the day after.
@@ -254,6 +255,7 @@ Verified 2026-11-07 and 2026-11-08 (UI details against the user's screenshots on
 - **Studio dialogs, seen 2026-11-05 and 2026-11-08:**
   - *Customize Audio Overview*: Format, Choose language, Length, Sources, the box *What should the AI hosts focus on in this episode?*, and suggestion chips that append text to the box.
   - *Flashcards*: Number of Cards, Level of Difficulty, Include Images, Choose language, Sources, topic box and chips.
+  - *Quiz* (seen 2026-11-16): Number of Questions (Fewer / Standard / More), Level of Difficulty, Include Images (Include / Text Only), Question Types (Multiple Choice, Multiple Select, Fill in the Blank, Short Answer; several can be ticked), Choose language, Sources, *What should the topic be?* and suggestion chips.
 - **Sources:** an uploaded file is a static copy. A changed file must be removed and re-uploaded; the sync script reports which ones. The free tier allows 50 sources per notebook; Pro allows more.
 
 **Gemini:**
@@ -300,6 +302,7 @@ Sources:
 - **No scope.** The Theory file covers every topic, so in the control-loop module NotebookLM kept asking about networking (kube-proxy, iptables, conntrack) that the learner had not studied: *"lúc tôi học module 1 trên Notebooklm, nó cứ nhắc về network mà tôi ko hiểu gì hết… Biết là mở rộng tốt nhưng đừng để mở rộng sang phần khác"*. Every session now carries a `SCOPE` line, and both instruction blocks keep to it.
 - **"Go one level deeper" without a boundary.** In the control-loop module Gemini went deeper from Pods into HPA and Karpenter (Module 5). The notebook in its Knowledge holds every topic, so "deeper" became "elsewhere". The rule now reads "deeper inside the same module", every question is checked against the scope, and the learner can send `out of scope` to pull it back.
 - **A handover card sent on its own.** Gemini's rule 7 aims its first question at the card's open question, so it drifted to a topic from a later module (conntrack, during the control-loop module). Send the card and the step's prompt in one message, and keep the open question only if it belongs to the current module.
+- **Describing a dialog from memory instead of from its screen.** The Quiz step named three settings while the dialog showed seven, including the new *Question Types*. Every step that uses a dialog names every field the screenshot shows.
 - **Guessing where a button is.** UI steps come only from the user's screenshots or dated sources.
 - **Uploading the study guide itself as a source** makes the AI quiz about the method. Keep it out of the notebook.
 - **Asking the learner to recall IPs, ports or names from labs** is trivia. Scenarios may *show* them, but questions never ask for them.

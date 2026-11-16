@@ -148,6 +148,7 @@ NotebookLM and Gemini change every few months.
 - [ ] Every command used in the modules has a sample in the setup file's Commands, and every UI step is verified or marked unverified.
 - [ ] Every module has a **Reference diagrams** line, and every section it names exists in the docs.
 - [ ] No tool rated Skip or Never in `framework.md` §7 appears in either file, except in the "not used on purpose" line.
+- [ ] Every step that opens a Studio dialog sets every field the dialog shows (checked against a screenshot or `framework.md` → *Engine facts*), including new ones such as *Question Types*.
 - [ ] Every chat step says how it ends (for example "done when it sums up the chain"), and *Always* warns against NotebookLM's suggested-question chips, which make it explain instead of ask.
 - [ ] Every module's Trace prompt starts with a `SCOPE:` line, and every Mix step names the modules learned so far.
 - [ ] Every prompt sits at the step that uses it: nothing says "see Appendix" or sends the learner to another file or section to fetch a prompt.

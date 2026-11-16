@@ -97,7 +97,7 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw {{what}}. Compare with {{the reference diagram, or the corrected REVIEW drawing}}; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: {{module name and sections}}.
    Every question must be a scenario in a running system: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.

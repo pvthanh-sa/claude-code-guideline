@@ -89,7 +89,7 @@ INTERVIEW: the declarative model and controllers versus imperative scripts; why 
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw the chain kubectl → API server → etcd → controllers and scheduler → kubelet → container runtime, with what each one reads and writes. Compare with the Create diagram in Theory IV *How a Deployment works*; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: The control loop (Theory sections II–IV; Lab 3 Overview).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
@@ -157,7 +157,7 @@ INTERVIEW: service discovery through DNS versus environment variables; ClusterIP
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw the Pod → Service → Pod path, marking the node where each address changes. Compare with Lab 3 Overview *How a request travels*; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: Service networking (Theory section V parts 1–4 and IX; Lab 3 Overview; the Lab 1 network doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
@@ -229,7 +229,7 @@ INTERVIEW: why on-prem uses NodePort while cloud uses LoadBalancer; why a Cluste
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw the three edges side by side, marking who configures each hop and where each one loses the client IP. Compare with Theory V *Why on-prem uses NodePort but cloud uses LoadBalancer*; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: The edge (Theory section V part 5; Labs 1, 2 and 3).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
@@ -301,7 +301,7 @@ INTERVIEW: a database in a StatefulSet versus a managed database; EBS versus EFS
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw the chain StatefulSet → PVC → PV → StorageClass and CSI driver → disk, with who creates each object. Compare with Theory VI *Persistent Volume Claims (PVC)*; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: State (Theory sections VI–VII; Lab 3 step 08; the Lab 1 network doc; the misconfigurations doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
@@ -374,7 +374,7 @@ INTERVIEW: liveness versus readiness when a dependency fails; Cluster Autoscaler
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw the loops: probes; metrics-server → HPA → replicas; unschedulable Pods → Karpenter → nodes; and where resource requests sit in each. Compare with Theory X *How it works* and the Karpenter doc's diagram; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: Health and scaling (Theory sections VIII–X; the Karpenter doc; the misconfigurations doc; Lab 3 step 07).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
@@ -447,7 +447,7 @@ INTERVIEW: IRSA versus the node instance role; External Secrets with AWS Secrets
 #### Review: the day after, about a week later, about a month later
 
 1. **Redraw** (paper): on a blank page, redraw both identity paths, naming the component that checks each step. Compare with your corrected drawing from step 3; each miss becomes a `Weak links` line.
-2. **Quiz** (NotebookLM → Studio → Quiz: Hard, English, this module's files): paste this into the topic box, then click **Explain** on every wrong answer:
+2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: Identity and access on EKS (Lab 1; the Karpenter doc; the misconfigurations doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
