@@ -98,6 +98,7 @@ Type `/` to see all available skills:
 - **Pipeline:** spec-architect, init-project, iac-implement, ansible-implement, infra-review, infra-document, secret-scan
 - **Infrastructure:** terraform-engineer, ansible-engineer, kubernetes-specialist, postgres-pro, cloud-architect, database-optimizer
 - **DevOps:** devops-engineer, monitoring-expert, sre-engineer, chaos-engineer, cli-developer, lb-keepalive, claude-review-setup
+- **Account:** offload (run a request on the company account's token; user-invoked only)
 - **Security:** secure-code-guardian, security-reviewer
 
 ## When to Use Plan Mode

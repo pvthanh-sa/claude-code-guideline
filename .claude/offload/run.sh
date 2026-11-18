@@ -48,34 +48,10 @@ command -v claude >/dev/null || die "claude CLI not on PATH"
 command -v python3 >/dev/null || die "python3 not on PATH (used to read the child's JSON result)"
 
 # ── Identity ────────────────────────────────────────────────────────────────────────────────
-# The token in this file is the only identity the child may use. Same file review.sh uses.
-ENVFILE="${CLAUDE_OFFLOAD_ENVFILE:-$HOME/.claude-review.env}"
-refuse() {
-  echo "offload: refusing to run: $1" >&2
-  echo "  the token belongs in $ENVFILE as: CLAUDE_CODE_OAUTH_TOKEN=..." >&2
-  echo "  chmod 600, and outside every repository. Create one with: claude setup-token" >&2
-  exit 1
-}
-[ -f "$ENVFILE" ] || refuse "$ENVFILE does not exist"
-case "$(stat -c '%a' "$ENVFILE")" in
-  600 | 400) ;;
-  *) echo "offload: warning: $ENVFILE is mode $(stat -c '%a' "$ENVFILE") — should be 600" >&2 ;;
-esac
-_tok=$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' "$ENVFILE" | tr -d '"'"'"'[:space:]')
-case "$_tok" in
-  "")      refuse "$ENVFILE has no CLAUDE_CODE_OAUTH_TOKEN= value" ;;
-  PASTE_*) refuse "$ENVFILE still holds the placeholder" ;;
-esac
-
-# These outrank CLAUDE_CODE_OAUTH_TOKEN in Claude Code's authentication order. If the calling
-# shell carries one, the child would silently run on THAT credential, so they are removed.
-# `--bare` is never used: bare mode does not read the OAuth token at all.
-for v in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_PROFILE \
-         CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
-  unset "$v" 2>/dev/null || true
-done
-export CLAUDE_CODE_OAUTH_TOKEN="$_tok"
-unset _tok
+# The token in the offload env file (same file review.sh uses) is the only identity the child may
+# use. identity.sh is shared with chat.sh, so the two runners cannot disagree about it.
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/identity.sh"
+offload_identity
 
 # A workflow runs in the background of the child's main turn. In print mode the CLI stops
 # waiting after 10 minutes of idle by default and drops the partial result; a single-pass review
