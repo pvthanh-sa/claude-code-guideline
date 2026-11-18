@@ -22,6 +22,7 @@
 # What this script prints on stdout is a short summary meant to be read by the calling session.
 # Everything long (the child's full answer, its raw JSON, the progress log) goes to files.
 set -euo pipefail
+umask 077   # results, logs and raw JSON can hold whatever the child read: owner-only
 
 # Everything below is one brace group, so bash has read the whole script before it runs any of it.
 # Bash otherwise reads a script as it goes: editing this file while a review is in progress (they

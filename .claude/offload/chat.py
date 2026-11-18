@@ -653,6 +653,8 @@ def cmd_turn(args, project, parent, parent_cwd, inherited):
 
 
 def main():
+    # Requests, answers and traces can hold whatever the worker read: owner-only.
+    os.umask(0o077)
     p = argparse.ArgumentParser(prog="chat.sh", description="Run one request on the offload account.")
     p.add_argument("--envfile", required=True, help=argparse.SUPPRESS)
     p.add_argument("--model", help="model for the worker; default: a new chat's default, or the conversation's own")
