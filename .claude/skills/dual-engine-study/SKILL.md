@@ -71,7 +71,7 @@ Think like a learning coach, one module at a time. Every module is a self-contai
 4. **Gemini steps:** one or two core commands for what the docs cannot give: `CONTEXT` where current practice or the learner's platform differs, `INCIDENT` where production failures differ, `ANALOGY` where the model is abstract or the docs hold an analogy worth stress-testing. The rest go under *Optional*.
 5. **Why these steps:** 2–4 sentences, including the usual steps left out and why.
 6. **Goal:** 2–3 abilities that the **core** steps practise, never "read X". The blank redraw at each review checks them.
-7. **Review:** the redraw target, and the Quiz prompt with this module's scope filled in.
+7. **Review:** the redraw target, the Quiz prompt with this module's scope filled in, and the optional *Listen back* prompt with the module's `TRACE` event in a few words.
 
 **Grounding rule:** for every `PREDICT` failure, `grep` the corpus for its mechanism. If the corpus does not describe it, move it to a Gemini `INCIDENT`. An `INCIDENT` starter gives a symptom only, never the cause.
 
@@ -88,7 +88,7 @@ Workflow, not spec. The learner should see **what to do with which tool**, not a
   - Before you start (files to tick, diagrams to open);
   - **Learn**: numbered steps, each saying where, what, and the prompt inline;
   - Optional Gemini prompts;
-  - **Review**: redraw, the Quiz prompt with the scope filled in, the Flashcards prompt, and the mixed drill from the second module on.
+  - **Review**: redraw, the Quiz prompt with the scope filled in, the Flashcards prompt, the mixed drill from the second module on, and last the optional *Listen back* (an Audio Overview from the `Weak links` lines, the day's misses first).
 - **Not in this file:** time allocation (no sessions, minutes or weekly plans), theory, the tool decision table, command samples, instructions.
 
 **`examples/<subject>-setup.md`**, from `templates/setup-template.md`, used once or as a lookup:
@@ -152,6 +152,7 @@ NotebookLM and Gemini change every few months.
 - [ ] Every chat step says how it ends (for example "done when it sums up the chain"), and *Always* warns against NotebookLM's suggested-question chips, which make it explain instead of ask.
 - [ ] Every module's Trace prompt starts with a `SCOPE:` line, and every Mix step names the modules learned so far.
 - [ ] Every prompt sits at the step that uses it: nothing says "see Appendix" or sends the learner to another file or section to fetch a prompt.
+- [ ] Every prompt the learner extends with pasted lines leaves room for them in its box: *Listen back*'s fixed part stays under about 360 characters while the Audio focus box's limit (500 reported) is unverified.
 
 ### 10. Hand over
 
@@ -185,6 +186,7 @@ These were learned on the Kubernetes guide:
 - **Pictures come from the docs' verified diagrams, after the learner draws.** AI-drawn visuals (Video, Infographic, Canvas) never replace them; `REVIEW` is only for modules without one.
 - **Verification means the learner reads the quoted sentence on the official page.** A model rechecking its own claim does not count.
 - **Weak links need a review rule** (all lines at every review; ✓ per correct answer; three ✓ and the line goes), because NotebookLM keeps no scores.
+- **Review tests first and re-exposes only the mistakes.** Listening has one place in a review: *Listen back*, after the tests, from the `Weak links` lines with the day's misses first, asking before it explains, and never earning a ✓. A summary episode of the main ideas is restudy of what the learner already recalls (`framework.md` §4). The learner asked for an audio review with "tóm tắt những ý chính" and "weak links"; the summary shrank to a one-minute pass over the chain that places the weak links. Asked whether all `Weak links` lines could go in (*"tôi muốn nghe lại những sai sót trong quá trình học Learn"*): yes, ordered so the day's misses come first, with a longer episode for more than three lines.
 - **Gemini labels its claims** (`[My docs]` / `[Source: …]` / `[Experience]` / `[Inference]`) and cites dated official docs.
 - **`Upgrades` enter the docs only after the learner has seen the quoted official sentence, and with the user's consent:** at most two per module, folded in monthly. Some doc sections may be user-owned.
 - **The guide is never uploaded to NotebookLM.** It lives in this skill's `examples/`, or as a `skip` line in the sync config if kept next to the docs.

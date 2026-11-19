@@ -9,6 +9,7 @@ Rules:
 - The Goal asks only for what the core steps practise; optional steps never carry a goal.
 - Each PREDICT failure is grounded in the corpus (grep first); DIAGNOSE only where the docs describe the failure mechanisms;
   INCIDENT starters give a symptom only, never the cause.
+- Listen back: the prompt's fixed part stays under about 360 characters, so three missed links still fit a 500-character focus box.
 - Gemini: one or two core commands per module, chosen for what the docs cannot give (current practice, production scale,
   an abstract model); the rest go under "Optional".
 -->
@@ -26,7 +27,7 @@ Rules:
 - When an answer or a grade surprises you, click its citation number and read the passage.
 - Don't click the suggested questions NotebookLM shows under a reply: they make it explain the answer instead of asking you.
 - Stay inside the module you are on. The `SCOPE:` line at the top of its Trace prompt keeps NotebookLM there, and the handover card keeps Gemini there. A mechanism marked "a later topic" belongs to its own module: leave it until then. If either engine drifts into another module anyway, send `out of scope`: it parks that thread under *Later* and returns to your module.
-- Review by testing yourself, never by rereading or re-listening. It should feel hard: struggling to recall is what builds memory.
+- Review by testing yourself first. The only listening in a review, *Listen back*, comes after the tests and covers only your `Weak links` lines; never reread or re-listen to the module itself. It should feel hard: struggling to recall is what builds memory.
 - At each one-month review, ask Claude Code to fold the checked facts from `For Gemini & docs` into the docs, then run the sync script, do what its to-do list says, and clear the list with `--uploaded`.
 
 ## Tips (optional)
@@ -111,6 +112,11 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. {{From the second module on:}} **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–{{N}}` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–{{N}}`. Alternate between them.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files{{, plus the files of every earlier module your lines come from (from the second module on)}}. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+   ```
+   Review of Module {{N}}, {{module name}}. First, in one minute, follow {{the module's TRACE event, in a few words}}, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
+   ```
+   Listen the same day (on the phone is fine), never in the days just before the next review. When a host asks a question, pause and answer aloud, then play on. At the end, say the whole chain aloud once, with these links in it. Listening earns no ✓: only the next review's cards do.
 
 ### Not covered yet
 

@@ -302,7 +302,7 @@ It keeps asking until your drawing is right; then it shows its own version as an
 
 ## Studio settings
 
-**Audio Overview** (each module's *Listen* step): Format **Deep Dive**; Choose language **English**; Length **Short**; Sources: the module's files; *What should the AI hosts focus on in this episode?*: the module's Listen prompt. Do not click the suggestion chips under the box (such as *+ Scaling Logic*): they pull the episode away from the module.
+**Audio Overview** (each module's *Listen* step, and *Listen back* in its Review): Format **Deep Dive**; Choose language **English**; Length **Short**; Sources: the module's files; *What should the AI hosts focus on in this episode?*: the step's prompt. Do not click the suggestion chips under the box (such as *+ Scaling Logic*): they pull the episode away from the module.
 
 The Quiz and Flashcards prompts are in each module's *Review* in the study guide, where you use them.
 

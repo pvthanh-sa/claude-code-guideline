@@ -19,7 +19,7 @@ Complex IT subjects (Kubernetes, AWS, networking) are **systems**: understanding
 | **Truth comes from** | The learner's uploaded docs, with citations | The same notebook (attached) **plus** web sources it cites with dates |
 | **Answers** | How does **my** system work, and why did it behave that way? | How does **the world** do this, what is it like, and what changes at scale? |
 | **Commands** | `TRACE`, `PREDICT`, `DIAGNOSE` (lab scale), `CHAOS`, `DEBRIEF` | `INCIDENT` (production scale), `CONTEXT`, `DESIGN`, `INTERVIEW` (depends on the goal), `VERIFY`, `DEBRIEF`; `ANALOGY` (optional); `REVIEW` (modules without a diagram) |
-| **Other tools used** | Audio Deep Dive (Short, with the docs' diagram open), Quiz, Flashcards, Notes; Data Table once | A Gem with instructions only, the notebook attached in each chat; Deep Research, rarely |
+| **Other tools used** | Audio Deep Dive (Short: with the docs' diagram open in Learn; from the day's misses in Review, optional), Quiz, Flashcards, Notes; Data Table once | A Gem with instructions only, the notebook attached in each chat; Deep Research, rarely |
 
 The full keep/skip decision for every feature is in §7.
 
@@ -94,7 +94,7 @@ The learner never scrolls elsewhere to know what to do or what to paste. The gui
 - **Module 2, service networking:** `DIAGNOSE` is used, because selectors, endpoints and readiness are well documented. Then `CONTEXT` (VPC CNI) and `INCIDENT`.
 - **Module 6, identity:** there is no diagram, so draw + `REVIEW`, plus `ANALOGY` for an abstract model.
 
-**Review**, inside each module: the day after (sleep consolidates memory), about a week later, about a month later. Review by retrieval only, never by rereading or re-listening:
+**Review**, inside each module: the day after (sleep consolidates memory), about a week later, about a month later. Review by retrieval first; the one listening step comes last and covers only the day's misses:
 
 | Step | Where | What | Principle |
 | --- | --- | --- | --- |
@@ -102,6 +102,9 @@ The learner never scrolls elsewhere to know what to do or what to paste. The gui
 | Quiz | NotebookLM Quiz (Hard) | A scenario quiz with the module's scope filled in; **Explain** on every wrong answer | Testing effect with feedback |
 | Weak links | NotebookLM Flashcards | Cards from all lines. Right → add ✓; wrong → clear its ✓s; three ✓ (right in three different reviews) → delete the line | Successive relearning |
 | Mix | NotebookLM `CHAOS` or Gemini `INCIDENT` without a topic | From the second module on, one mixed drill per review | Interleaving |
+| Listen back (optional) | NotebookLM Audio Overview: Deep Dive, Short (Default for more than three lines) | After the other review steps. The focus prompt holds a one-minute pass over the module's chain, then the `Weak links` lines, the day's misses and `!` lines first (all lines if the box takes them, otherwise the day's misses): each asked as a what-if with "pause and answer", then explained as a refutation (the causal chain, the usual wrong belief and why it fails, one case that turns out differently). Listened to the same day, never just before the next review; the learner answers aloud at each question and says the whole chain aloud at the end. It earns no ✓ | Restudy after a test; refutation; elaborative interrogation |
+
+**Why Listen back is not a summary episode.** Re-hearing the main ideas restudies what the learner already recalls, which adds nothing to retention (Karpicke & Roediger, 2008) and makes them feel surer than they are (Dunlosky & Rawson, 2012). Audio earns its place only as feedback after the tests: restudy after a test pays off more than restudy alone (Arnold & McDermott, 2013), and the episode explains a miss in a form the flashcard back cannot, by naming the wrong belief, refuting it and giving a contrasting case. The one-minute chain is there only so each weak link is heard at its place in the chain, not as a loose fact. The learner wanted to hear all their mistakes from Learn, so every `Weak links` line may go in: a line already answered right that day gains little but costs only time, so it goes after the day's misses and can never crowd them out. Listening in the days just before the next review would inflate that review, so its ✓ marks would measure the echo instead of memory.
 
 At the one-month review, the checked facts in `For Gemini & docs` are folded into the docs (with the user's consent), then synced.
 
@@ -171,6 +174,7 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 | NotebookLM | Citations | Core | The learner's check on the AI |
 | NotebookLM | Audio Overview: Deep Dive, Short, with the docs' diagram open | Core | Worked example; narration with a diagram beats either alone |
 | NotebookLM | Join | Optional | One hop confuses the learner |
+| NotebookLM | Audio Overview for *Listen back* (Deep Dive, from the `Weak links` lines, the day's misses first) | Optional | After the review's tests; asks before it explains; eyes-free, so it uses the dead time of the same day |
 | NotebookLM | Notes, Save to note | Core | `Weak links` is the only progress record |
 | NotebookLM | Quiz + Explain | Core | Scenario retrieval at every review, with feedback. Question types: Short Answer, Multiple Select, Multiple Choice; not Fill in the Blank, which tests terms |
 | NotebookLM | Flashcards + Explain | Core | Successive relearning of the `Weak links` lines at every review |
@@ -212,6 +216,8 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 - **Comparing cases builds transferable ideas** (analogical encoding: Gentner, Loewenstein & Thompson, 2003): the lab against current practice.
 - **Spaced, repeated retrieval makes memory last** (Cepeda et al., 2006; successive relearning: Rawson & Dunlosky, 2011); dropping an item after one correct recall hurts retention (Karpicke & Roediger, 2008): three reviews, and ✓ marks until three correct recalls.
 - **Producing an answer beats recognising one** (short-answer vs multiple-choice tests with feedback: Kang, McDermott & Roediger, 2007): Short Answer first among the Quiz question types.
+- **Restudy after a test pays off more than restudy alone** (test-potentiated learning: Arnold & McDermott, 2013), while **restudying what you already recall adds nothing** (Karpicke & Roediger, 2008): *Listen back* comes after the tests, covers only `Weak links` lines, and puts the day's misses first.
+- **A misconception is corrected best when it is named, refuted and replaced by a causal explanation** (refutation texts: Tippett, 2010; Lewandowsky et al., 2012): *Listen back* states the usual wrong belief, why it fails, and a case that turns out differently.
 - **High-confidence errors are the ones corrected best** (hypercorrection: Butterfield & Metcalfe, 2001): `sure:` and *Confident errors*.
 - **Smooth explanations make learners overconfident** (Dunlosky & Rawson, 2012); **delayed judgements are accurate** (Nelson & Dunlosky, 1991): predicted vs actual quiz scores, next week's blank redraw.
 - **Sleep consolidates new memories** (Diekelmann & Born, 2010): the first review comes the day after.
@@ -253,7 +259,7 @@ Verified 2026-11-07 and 2026-11-08 (UI details against the user's screenshots on
 - **Data Table:** a Studio output with a custom prompt; it exports to Google Sheets.
 - **Mobile app:** Audio Overviews can be downloaded for offline listening inside the app; flashcards and quizzes work on the phone.
 - **Studio dialogs, seen 2026-11-05 and 2026-11-08:**
-  - *Customize Audio Overview*: Format, Choose language, Length, Sources, the box *What should the AI hosts focus on in this episode?*, and suggestion chips that append text to the box.
+  - *Customize Audio Overview*: Format, Choose language, Length, Sources, the box *What should the AI hosts focus on in this episode?*, and suggestion chips that append text to the box. The box's limit is unverified: a user reported 500 characters on 2025-04-21 (the 10,000-character upgrade was for chat), so a prompt that takes pasted lines keeps its fixed part under about 360 characters. Ask the learner whether the box shows a counter.
   - *Flashcards*: Number of Cards, Level of Difficulty, Include Images, Choose language, Sources, topic box and chips.
   - *Quiz* (seen 2026-11-16): Number of Questions (Fewer / Standard / More), Level of Difficulty, Include Images (Include / Text Only), Question Types (Multiple Choice, Multiple Select, Fill in the Blank, Short Answer; several can be ticked), Choose language, Sources, *What should the topic be?* and suggestion chips.
 - **Sources:** an uploaded file is a static copy. A changed file must be removed and re-uploaded; the sync script reports which ones. The free tier allows 50 sources per notebook; Pro allows more.
@@ -270,6 +276,7 @@ Verified 2026-11-07 and 2026-11-08 (UI details against the user's screenshots on
 Sources:
 - [NotebookLM custom chat, 10,000 characters (Android Authority)](https://www.androidauthority.com/notebooklm-chat-customization-upgrade-3622570/)
 - [NotebookLM Audio Overview formats (9to5Google)](https://9to5google.com/2025/09/02/notebooklm-audio-overview-debate/)
+- [A 500-character limit on the Audio Overview prompt (lawsen.substack.com, 2025-04-21)](https://lawsen.substack.com/p/notebooklm-podcasts-but-good)
 - [NotebookLM flashcards and quizzes (9to5Google)](https://9to5google.com/2025/09/08/notebooklm-flashcards-quizzes/)
 - [NotebookLM adds Deep Research and more source types (Google blog)](https://blog.google/technology/google-labs/notebooklm-deep-research-file-types/)
 - [NotebookLM new report formats (Android Authority)](https://www.androidauthority.com/notebooklm-new-report-formats-3673677/)
