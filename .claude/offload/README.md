@@ -26,7 +26,7 @@ You choose two things, the model and the effort; the skill does the rest.
 
 Then keep chatting as usual — every message goes to the worker. "offload thế nào rồi?" shows the
 status, "dừng offload" returns to your own session. Each time it starts, the skill checks the token
-file locally, proves the token and the model/effort with a tiny request, and prints a five-line
+file locally, proves the token and the model/effort with a tiny request, and prints a short
 how-to.
 
 Your session is the relay; a headless worker does the work in the directory your session was
@@ -51,7 +51,7 @@ free, whether the token file is in place, this session's effort and the current 
 `--check` proves the token and that the account can use the chosen model at that effort, with one
 tiny request; `--end` forgets the conversation.
 
-**What the skill refuses, and why.** It offloads unless the result would be worse than here:
+**What stays in your session, and why.** It offloads unless the result would be worse than here:
 
 - a person is needed **during** a turn — an interactive login, a password or TTY prompt, steering
   a live process (questions *between* turns are fine: the worker ends its turn and asks);
@@ -64,7 +64,10 @@ tiny request; `--end` forgets the conversation.
   with `/add-dir` mid-session;
 - it has a better path — `/infra-review` and `/infra-document` use their own `--offload`.
 
-A refused request is not run anywhere; type it without `/offload` to run it in your session.
+This session does it itself, without leaving relay mode, and says so in one line. It can also
+do just the blocking step (the login, the MFA) and hand the rest to the worker. What it did is
+kept as a short note, facts only and never a secret, and the next request to the worker starts
+with that note, so the worker knows what was already done.
 
 **What differs from chatting in your session.**
 

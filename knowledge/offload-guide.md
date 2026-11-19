@@ -72,7 +72,7 @@ For the admin → implement flow (§4), also:
 ```
 
 Each time it starts, the skill checks the token file, proves the token and the model/effort with a
-tiny request (a few seconds), and prints a five-line how-to. Then you chat as usual:
+tiny request (a few seconds), and prints a short how-to. Then you chat as usual:
 
 - each message goes to the worker, and its answer shows here verbatim;
 - a slash command must follow `/offload`: `/offload /iac-implement envs/dev`. Typed alone, it runs
@@ -136,7 +136,7 @@ and the worker's answer:
 | `DONE` | Read the answer and send the next task, or report to the user. |
 | `NEEDS YOUR ANSWER` | The worker asked something. Answer it in the next message if you know; if only the user knows, ask the user. |
 | `BLOCKED` | Something outside the worker's control (a login expired, a tool missing). Tell the user what. |
-| refused by the gate | The implement session did not send it, because the worker would do it worse (§6). The task has to run in a session directly. Tell the user. |
+| done in the relay session | The worker would have done it worse (§6), so the implement session did it itself; the answer says what it did. If it needs the user in person (a login, MFA), it says so; tell the user. |
 | `FAILED` / `TIMED OUT` | Tell the user with the reason given. Do not retry in a loop. |
 | queued | A turn was still running; the task is sent when it finishes. |
 
@@ -161,7 +161,7 @@ The implement session also shows every answer to the user, so the user can follo
 
 ## 6. What the worker does differently from a session
 
-The skill refuses a request, with the reason, when the worker would do it worse:
+The skill routes a request to **this session instead of the worker** when the worker would do it worse:
 
 - it needs a person **during** a turn: an interactive login, a password or TTY prompt, steering a
   live process. Questions between turns are fine;
@@ -173,6 +173,11 @@ The skill refuses a request, with the reason, when the worker would do it worse:
 - it depends on something only the session can see: a pasted image not on disk, a directory added
   with `/add-dir` mid-session;
 - `/infra-review` and `/infra-document` have their own `--offload` flag; use that.
+
+This session does it itself, without leaving relay mode, and says so in one line. It can also
+do just the blocking step (the login, the MFA) and hand the rest to the worker. What it did is
+kept as a short note, facts only and never a secret, and the next request to the worker starts
+with that note, so the worker knows what was already done.
 
 Otherwise the worker works as a session would. Some things to know:
 

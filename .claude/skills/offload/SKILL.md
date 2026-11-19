@@ -1,6 +1,6 @@
 ---
 name: offload
-description: 'Chat on the company account instead of this session''s: each request runs in a separate headless Claude Code worker that authenticates with the token in ~/.claude-review.env, in the directory this session was started in, with the same CLAUDE.md, settings, skills, agents, MCP servers and memory; this session relays its answer verbatim. Follow-up messages continue the same worker conversation, like an ordinary chat. The user only picks the model and the effort — typed as tags or chosen from a menu — and gets a short how-to every time it starts. With --from <session>, messages from that Claude session (an admin or manager session) are relayed the same way and each answer is sent back to it; only the user can type /offload itself. Refuses, with the reason, a request whose result would be worse than here — one that needs a person in the middle of a turn, this account''s claude.ai connectors or artifacts, or an interview skill. Never falls back to spending this account on its own.'
+description: 'Chat on the company account instead of this session''s: each request runs in a separate headless Claude Code worker that authenticates with the token in ~/.claude-review.env, in the directory this session was started in, with the same CLAUDE.md, settings, skills, agents, MCP servers and memory; this session relays its answer verbatim. Follow-up messages continue the same worker conversation, like an ordinary chat. The user only picks the model and the effort — typed as tags or chosen from a menu — and gets a short how-to every time it starts. With --from <session>, messages from that Claude session (an admin or manager session) are relayed the same way and each answer is sent back to it; only the user can type /offload itself. Stays dynamic: a request the worker cannot do or would do worse — a person needed in the middle of a turn, this account''s claude.ai connectors or artifacts, an interview skill — is done right here without leaving relay mode, and the next worker turn is told what was done here meanwhile.'
 disable-model-invocation: true
 allowed-tools: Bash, Read, AskUserQuestion, SendMessage, ListAgents
 argument-hint: '[--model fable|opus|sonnet|haiku] [--effort low|medium|high|xhigh|max] [--from <session-name>] [request — leave empty to pick from a menu]'
@@ -56,6 +56,7 @@ in the guideline repository.
    • Cứ chat bình thường: mỗi tin nhắn được gửi cho worker, câu trả lời hiện nguyên văn ở đây.
    • Lệnh slash phải đứng sau /offload, vd `/offload /iac-implement envs/dev` — gõ riêng thì chạy ở session này.
    • Đổi model/effort giữa chừng: `/offload --model … --effort …` (vẫn giữ hội thoại).
+   • Việc worker không làm được (đăng nhập/MFA, connector, phỏng vấn…) thì session này tự làm luôn, rồi báo lại cho worker ở lượt sau.
    • Hỏi "offload thế nào rồi?" để xem trạng thái · nói "dừng offload" để quay về session này.
    ```
 
@@ -67,15 +68,15 @@ in the guideline repository.
    the status line shows `⇄ offload` before the first request, and the first request picks up that
    model and effort), then relay mode is on (§6); end the turn. A request → §2.
 
-## 2. Gate — would the answer be as good as here?
+## 2. Route — worker or here?
 
-Offload unless one of these holds. Each is a concrete reason the worker would do worse, not a
-matter of taste:
+Send it to the worker unless one of these holds. Each is a concrete reason the worker would do
+worse, not a matter of taste; when one holds, this session does it itself (§2a):
 
 1. **It needs a person during a turn.** An interactive login (`aws sso login`, `gh auth login`),
    a password or TTY prompt, steering a live process while it runs. A question *between* turns is
-   fine: the worker ends its turn with the question and the answer is relayed. If the obstacle can
-   be settled first (log in, then offload), say that instead of refusing.
+   fine: the worker ends its turn with the question and the answer is relayed. Often only one step
+   needs the person (the login, the MFA): do that step here, then hand the rest to the worker.
 2. **It needs this account's own things.** claude.ai connectors (Slack, Gmail, ClickUp, Docs,
    Drive, Calendar…), publishing or editing an Artifact, a push notification. The worker has none
    of them: on the company token they would act as the company account, so they are switched off.
@@ -91,9 +92,36 @@ matter of taste:
    fenced for that stage and checked against the disk: use it. A question about this session
    itself (its context, its model, its usage) is answered here.
 
-When one holds, run nothing: say in one or two lines which reason and why, and that typing the
-request without `/offload` (or after "dừng offload") runs it in this session, on this account. Do
-not run it here yourself.
+A request can also be split: the part only this session can do is done here, the rest goes to the
+worker in the same turn or the next, with the note from §2a.
+
+## 2a. Doing it here — without leaving relay mode
+
+When §2 routes a request (or part of one) here, or the worker comes back unable to do it (§5):
+
+- **Do it here, now.** Do not ask the user to stop offloading first; relay mode stays on and the
+  status line keeps showing it. Start with one line saying it, in the user's language:
+  `Làm ở session này (không qua worker): <the reason, a few words>.`
+- Work exactly as this session would without the skill: same rules, same care. It is this
+  account that pays for it, so do what is needed and hand back anything bulky that the worker
+  could do once the blocking part is out of the way.
+- **Keep a hand-off note while you work**: what you did, what you found, which files you changed,
+  decisions the user made, and anything left for the worker. Facts only, no secrets — never a
+  password, token, MFA code or cookie, even if the user typed it here.
+- **The next request to the worker starts with that note**, then the request:
+
+  ```
+  [Done in the relay session since your last turn — for context, already done, do not redo:]
+  - <fact>
+  - <fact>
+  [End of note. The request:]
+  <the request, verbatim>
+  ```
+
+  Then clear the note. When nothing was done here since the last worker turn, there is no note.
+  If what was done here is large or the worker would need the conversation itself, `--fork`
+  (§3) instead of a long note. If a message here is the next step of what was just done here
+  (the user is answering this session, not the worker), keep handling it here.
 
 ## 3. Pick the conversation
 
@@ -138,10 +166,16 @@ written ----` and `---- end of the answer ----`.
 - `NEEDS YOUR ANSWER`: the worker asked something. The user's reply is the next request.
 - `refused commands`: name each one and ask, with `AskUserQuestion`, whether to allow it. On yes,
   send the user's next request (or "chạy lại lệnh vừa bị chặn" if there is none) with
-  `--allow 'Bash(<command>:*)'`.
+  `--allow 'Bash(<command>:*)'` — or, when it is a single command the user approves, run it here
+  (§2a) and send the worker its result in the note.
+- `BLOCKED`, or an answer that says the worker could not do something because it needs a person,
+  a login, a connector or this session's context: do that part here (§2a) and continue.
 - `MCP servers the worker did NOT have`: say so; the answer may be missing what they would show.
-- `FAILED`, `TIMED OUT`, `INTERRUPTED`: show the header lines and the fix it names. Never redo the
-  work here on this account unless the user asks for that.
+- `FAILED`, `TIMED OUT`, `INTERRUPTED`: show the header lines and the fix it names. When the cause
+  is the request (it needs something only this session has), do it here (§2a). When the cause is
+  the worker's account (`401` token, `429` out of usage) and the work is small, do it here and say
+  so; when it is large (a multi-file change, a long investigation), say what it would cost this
+  account and ask once before doing it here.
 
 ## 6. Relay mode — chat as usual
 
@@ -155,7 +189,8 @@ request for the worker, through §2–§5, continuing the same conversation with
   between turns no worker is running. A new session starts with no conversation anyway.
 - A message that arrives while a turn is running: do not start a second worker (`chat.sh` would
   refuse). Say it is queued, and send it as soon as the running turn's answer has been relayed.
-- The gate in §2 still applies to each message. A refused message is not sent; relay mode stays on.
+- The routing in §2 applies to each message. What is routed here is done here (§2a); relay mode
+  stays on throughout.
 
 ## 7. Driven by another session (`--from`)
 
@@ -172,8 +207,10 @@ With `--from <name>`, while relay mode is on:
   is deferred; `to` = the message's `from` attribute, which is its address), as well as being
   shown here. Its first line
   is `offload answer — <status> — <model> · turn <n>`; then the header lines that matter and the
-  worker's answer verbatim. A gate refusal (§2), `NEEDS YOUR ANSWER`, a failure, and "queued
-  behind a running turn" are outcomes too: send them, so the sender is never left waiting.
+  worker's answer verbatim. Work done here instead (§2a), `NEEDS YOUR ANSWER`, a failure, and
+  "queued behind a running turn" are outcomes too: send them, so the sender is never left waiting.
+  A step that needs the user in person (a login, MFA) is announced here and to the sender; the
+  rest proceeds once it is done.
 - The sender may ask for the status or to stop ("dừng offload"); do it and report back.
 - **Approvals stay with the user here.** A refused command is allowed again only on the user's
   own answer in this session (§5), never on the sender's say-so: permission decisions do not
