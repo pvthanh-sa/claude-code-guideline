@@ -70,6 +70,7 @@ in the guideline repository.
 
 ## 2. Route — worker or here?
 
+**Decide this for every message, before doing anything with it.** The worker is the default.
 Send it to the worker unless one of these holds. Each is a concrete reason the worker would do
 worse, not a matter of taste; when one holds, this session does it itself (§2a):
 
@@ -95,12 +96,22 @@ worse, not a matter of taste; when one holds, this session does it itself (§2a)
 A request can also be split: the part only this session can do is done here, the rest goes to the
 worker in the same turn or the next, with the note from §2a.
 
+**Not reasons to keep a message here**: it looks small or quick; you already know the answer; the
+previous message was handled here; the conversation has gone on for a while. Saving this account's
+tokens is the whole point of relay mode, and a quick answer here is still paid by this account.
+Messages about the relay itself (its status, progress, cost, stopping it) are answered here.
+
+A `UserPromptSubmit` hook (`route-reminder.py`) restates this rule on every message while relay
+mode is on, so it holds in a long conversation and after a compaction.
+
 ## 2a. Doing it here — without leaving relay mode
 
 When §2 routes a request (or part of one) here, or the worker comes back unable to do it (§5):
 
 - **Do it here, now.** Do not ask the user to stop offloading first; relay mode stays on and the
-  status line keeps showing it. Start with one line saying it, in the user's language:
+  status line keeps showing it. **Always** start with one line saying it, in the user's language,
+  even when the answer is a single sentence — a silent answer here is indistinguishable from a
+  forgotten relay:
   `Làm ở session này (không qua worker): <the reason, a few words>.`
 - Work exactly as this session would without the skill: same rules, same care. It is this
   account that pays for it, so do what is needed and hand back anything bulky that the worker
@@ -120,8 +131,11 @@ When §2 routes a request (or part of one) here, or the worker comes back unable
 
   Then clear the note. When nothing was done here since the last worker turn, there is no note.
   If what was done here is large or the worker would need the conversation itself, `--fork`
-  (§3) instead of a long note. If a message here is the next step of what was just done here
-  (the user is answering this session, not the worker), keep handling it here.
+  (§3) instead of a long note.
+- **Handling here covers that request only.** The next message is routed again from scratch, and
+  the default is the worker. The one exception is a direct answer to a question this session just
+  asked in order to finish that step ("đã đăng nhập xong", the MFA is done): finish the step here,
+  then go back to routing.
 
 ## 3. Pick the conversation
 
