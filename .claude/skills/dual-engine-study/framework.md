@@ -41,7 +41,7 @@ Every question, from either engine, connects at least two components and is one 
 | Type | The learner must explain |
 | --- | --- |
 | **Who decides?** | Which component acts, what state it reads or writes, what triggers it |
-| **What is the path?** | Every hop, and what changes at each one (address, identity, state) |
+| **What is the path?** | Every hop, and what changes at each one (where it goes next, identity, state) |
 | **What if it fails?** | What breaks, what keeps working, the blast radius, how to prove it |
 | **Why this design?** | The named alternative, and what the choice costs |
 
@@ -91,7 +91,7 @@ The learner never scrolls elsewhere to know what to do or what to paste. The gui
 
 **Kubernetes example:**
 - **Module 1, the control loop:** no `DIAGNOSE`, because the docs barely cover control-plane troubleshooting. Instead, `ANALOGY` stress-tests the learner's own "K8s Company" analogy, and `CONTEXT` maps the lab to managed EKS.
-- **Module 2, service networking:** `DIAGNOSE` is used, because selectors, endpoints and readiness are well documented. Then `CONTEXT` (VPC CNI) and `INCIDENT`.
+- **Module 2, service networking:** `DIAGNOSE` is used, because selectors, endpoints and readiness are well documented. Then `CONTEXT` (what stays the same on EKS) and `INCIDENT`. Lab 3 Overview is not ticked: it walks packets through NAT, tunnels and conntrack, below the learner's foundation depth, so the module has a *Black boxes* line.
 - **Module 6, identity:** there is no diagram, so draw + `REVIEW`, plus `ANALOGY` for an abstract model.
 
 **Review**, inside each module: the day after (sleep consolidates memory), about a week later, about a month later. Review by retrieval first; the one listening step comes last and covers only the day's misses:
@@ -102,9 +102,9 @@ The learner never scrolls elsewhere to know what to do or what to paste. The gui
 | Quiz | NotebookLM Quiz (Hard) | A scenario quiz with the module's scope filled in; **Explain** on every wrong answer | Testing effect with feedback |
 | Weak links | NotebookLM Flashcards | Cards from all lines. Right → add ✓; wrong → clear its ✓s; three ✓ (right in three different reviews) → delete the line | Successive relearning |
 | Mix | NotebookLM `CHAOS` or Gemini `INCIDENT` without a topic | From the second module on, one mixed drill per review | Interleaving |
-| Listen back (optional) | NotebookLM Audio Overview: Deep Dive, Short (Default for more than three lines) | After the other review steps. The focus prompt holds a one-minute pass over the module's chain, then the `Weak links` lines, the day's misses and `!` lines first (all lines if the box takes them, otherwise the day's misses): each asked as a what-if with "pause and answer", then explained as a refutation (the causal chain, the usual wrong belief and why it fails, one case that turns out differently). Listened to the same day, never just before the next review; the learner answers aloud at each question and says the whole chain aloud at the end. It earns no ✓ | Restudy after a test; refutation; elaborative interrogation |
+| Listen back (optional) | NotebookLM Audio Overview: Deep Dive, Short (Default for more than three lines) | After the other review steps. The focus prompt holds a one-minute pass over the module's chain, then all the `Weak links` lines: each asked as a what-if with "pause and answer", then explained as a refutation (the causal chain, the usual wrong belief and why it fails, one case that turns out differently). Listened to the same day, never just before the next review; the learner answers aloud at each question and says the whole chain aloud at the end. It earns no ✓ | Restudy after a test; refutation; elaborative interrogation |
 
-**Why Listen back is not a summary episode.** Re-hearing the main ideas restudies what the learner already recalls, which adds nothing to retention (Karpicke & Roediger, 2008) and makes them feel surer than they are (Dunlosky & Rawson, 2012). Audio earns its place only as feedback after the tests: restudy after a test pays off more than restudy alone (Arnold & McDermott, 2013), and the episode explains a miss in a form the flashcard back cannot, by naming the wrong belief, refuting it and giving a contrasting case. The one-minute chain is there only so each weak link is heard at its place in the chain, not as a loose fact. The learner wanted to hear all their mistakes from Learn, so every `Weak links` line may go in: a line already answered right that day gains little but costs only time, so it goes after the day's misses and can never crowd them out. Listening in the days just before the next review would inflate that review, so its ✓ marks would measure the echo instead of memory.
+**Why Listen back is not a summary episode.** Re-hearing the main ideas restudies what the learner already recalls, which adds nothing to retention (Karpicke & Roediger, 2008) and makes them feel surer than they are (Dunlosky & Rawson, 2012). Audio earns its place only as feedback after the tests: restudy after a test pays off more than restudy alone (Arnold & McDermott, 2013), and the episode explains a miss in a form the flashcard back cannot, by naming the wrong belief, refuting it and giving a contrasting case. The one-minute chain is there only so each weak link is heard at its place in the chain, not as a loose fact. The learner wanted to hear all their mistakes from Learn, so every `Weak links` line goes in; a line already answered right that day gains little, but costs only time. Listening in the days just before the next review would inflate that review, so its ✓ marks would measure the echo instead of memory.
 
 At the one-month review, the checked facts in `For Gemini & docs` are folded into the docs (with the user's consent), then synced.
 
@@ -149,6 +149,7 @@ Open question: <a question about this module, or none>
 | Gemini is confidently wrong about versions and limits | Label every claim; cite official docs with dates; `VERIFY` quotes the deciding sentence |
 | A model rechecking its own claim is not verification | The learner opens the link and finds the quoted sentence before a fact enters `For Gemini & docs` |
 | The engines drift into topics the learner has not studied yet, because a module's sources (a whole Theory file) cover more than the module | A `SCOPE:` line in the first message and a scope rule in both instruction blocks; other topics become one-line black boxes and a *Later* list; mixed drills list only the modules learned |
+| The docs go deeper than the learner's goal (a packet-by-packet walk through NAT, tunnels and conntrack), and the engines follow them | The depth is set at intake and written into both instruction blocks as a DEPTH rule; each module ticks only sources at its depth and names its *Black boxes*; Quiz prompts ban implementation detail |
 | Unchecked material enters the closed world: *Search the web* imports, *Chats from Gemini*, notes converted to sources | Never use *Search the web* in the study notebook; untick *Chats from Gemini* in every source picker, Studio dialogs included; never **Convert to source** a study note |
 | AI-drawn visuals (Video, Infographic, Canvas) can contradict verified diagrams | The learner draws first, then compares with the docs' diagrams |
 | Analogies mislead beginners | Mapping table, 2 breaks with the misconception each causes, and the learner finds a third |
@@ -174,7 +175,7 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 | NotebookLM | Citations | Core | The learner's check on the AI |
 | NotebookLM | Audio Overview: Deep Dive, Short, with the docs' diagram open | Core | Worked example; narration with a diagram beats either alone |
 | NotebookLM | Join | Optional | One hop confuses the learner |
-| NotebookLM | Audio Overview for *Listen back* (Deep Dive, from the `Weak links` lines, the day's misses first) | Optional | After the review's tests; asks before it explains; eyes-free, so it uses the dead time of the same day |
+| NotebookLM | Audio Overview for *Listen back* (Deep Dive, from all the `Weak links` lines) | Optional | After the review's tests; asks before it explains; eyes-free, so it uses the dead time of the same day |
 | NotebookLM | Notes, Save to note | Core | `Weak links` is the only progress record |
 | NotebookLM | Quiz + Explain | Core | Scenario retrieval at every review, with feedback. Question types: Short Answer, Multiple Select, Multiple Choice; not Fill in the Blank, which tests terms |
 | NotebookLM | Flashcards + Explain | Core | Successive relearning of the `Weak links` lines at every review |
@@ -197,7 +198,8 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 | Gemini | Notebooks inside Gemini | Skip | Hidden memory and a third instruction set to maintain |
 
 **Goal-dependent switches** (set at intake):
-- **Understand for work** (the Kubernetes learner): the table as is. `INTERVIEW` is optional, and its feedback is strengths, gaps and what to study next.
+- **Depth.** *Foundation* for work and interviews: components, what each one does, reads and writes, and what users or operators see when it breaks; implementation details (for Kubernetes: packet rewriting, tunnels, IPs, ports, timers, library internals) are one-line black boxes. *Certification* (CKA and the like): implementation details are in scope when they explain a failure. The DEPTH rule in both instruction blocks carries it.
+- **Understand for work** (the Kubernetes learner): foundation depth, and the table as is. `INTERVIEW` is optional, and its feedback is strengths, gaps and what to study next.
 - **Interviews:** `INTERVIEW` in every module, with a hire / no-hire signal. Gemini Live is Optional for a spoken repeat; first ask it to list its commands, to confirm the Gem's rules loaded (not yet verified).
 - **Certification:** add an exam-style quiz in Gemini (open-world, cited) next to NotebookLM's grounded quiz.
 
@@ -216,13 +218,14 @@ Tools are chosen for the learner, not because they exist. Every feature of both 
 - **Comparing cases builds transferable ideas** (analogical encoding: Gentner, Loewenstein & Thompson, 2003): the lab against current practice.
 - **Spaced, repeated retrieval makes memory last** (Cepeda et al., 2006; successive relearning: Rawson & Dunlosky, 2011); dropping an item after one correct recall hurts retention (Karpicke & Roediger, 2008): three reviews, and ✓ marks until three correct recalls.
 - **Producing an answer beats recognising one** (short-answer vs multiple-choice tests with feedback: Kang, McDermott & Roediger, 2007): Short Answer first among the Quiz question types.
-- **Restudy after a test pays off more than restudy alone** (test-potentiated learning: Arnold & McDermott, 2013), while **restudying what you already recall adds nothing** (Karpicke & Roediger, 2008): *Listen back* comes after the tests, covers only `Weak links` lines, and puts the day's misses first.
+- **Restudy after a test pays off more than restudy alone** (test-potentiated learning: Arnold & McDermott, 2013), while **restudying what you already recall adds nothing** (Karpicke & Roediger, 2008): *Listen back* comes after the tests and covers only the `Weak links` lines.
 - **A misconception is corrected best when it is named, refuted and replaced by a causal explanation** (refutation texts: Tippett, 2010; Lewandowsky et al., 2012): *Listen back* states the usual wrong belief, why it fails, and a case that turns out differently.
 - **High-confidence errors are the ones corrected best** (hypercorrection: Butterfield & Metcalfe, 2001): `sure:` and *Confident errors*.
 - **Smooth explanations make learners overconfident** (Dunlosky & Rawson, 2012); **delayed judgements are accurate** (Nelson & Dunlosky, 1991): predicted vs actual quiz scores, next week's blank redraw.
 - **Sleep consolidates new memories** (Diekelmann & Born, 2010): the first review comes the day after.
 - **Effortful learning lasts; easy feels good but fades** (desirable difficulties: Bjork, 1994): "It should feel hard".
 - **Mixing topics teaches discrimination** (interleaving: Rohrer & Taylor, 2007): the mixed drill, limited to modules already learned.
+- **Intrinsic load grows with the number of elements that must be held together** (element interactivity: Sweller, 2010): a foundation module keeps a component-level model and leaves implementation details as black boxes, to be learned once that model is stable.
 - **New knowledge must attach to what is already known; questions about topics not yet learned overload working memory** (cognitive load theory: Sweller, 1988): the `SCOPE` rule.
 
 ## 9. Adapting to a new subject
@@ -233,12 +236,13 @@ Fill these for the subject before writing modules. The Kubernetes column is the 
 | --- | --- | --- |
 | System description (`{{SYSTEM_DESCRIPTION}}`) | a set of components that act on shared state and forward traffic | a set of regional and zonal services, each with a control plane and a data plane, connected by networks and authorised by IAM |
 | Cross-cutting distinction | the control plane decides, the data plane carries traffic | control plane vs data plane, and static stability (what keeps working when a control plane is impaired); zonal vs regional blast radius |
-| What changes at each hop (`{{WHAT_CHANGES}}`) | address, identity, state | address (NAT, load balancer), route table, security group / NACL decision, IAM principal and credentials |
+| What changes at each hop (`{{WHAT_CHANGES}}`) | where it goes next, identity, state | address (NAT, load balancer), route table, security group / NACL decision, IAM principal and credentials |
 | Typical `TRACE` events | `kubectl apply` → running Pod; browser → Pod → database | browser → Route 53 → ALB → target in a private subnet → RDS; an EC2 instance assuming a role and calling S3 |
 | Lab evidence (`{{LAB_EVIDENCE}}`) | kubectl get/describe/logs/events, metrics, curl | AWS CLI describe calls, CloudWatch metrics and logs, CloudTrail events, VPC Flow Logs, Reachability Analyzer, IAM policy simulator |
 | Production context (`{{PRODUCTION_CONTEXT}}`) | several Availability Zones, many nodes, real AWS controllers and limits | several accounts and Regions, Organizations and SCPs, quotas and throttling, multi-AZ failover |
 | Official docs (`{{OFFICIAL_DOCS}}`) | kubernetes.io, docs.aws.amazon.com, the project's own docs | docs.aws.amazon.com, the AWS Well-Architected Framework, the Amazon Builders' Library |
 | Analogy domains | a company, a restaurant, an airport, the postal system | a city (roads = routes, gates = security groups), an airport (IAM = passport and boarding pass), the postal system |
+| Implementation details left as black boxes at foundation depth (`{{IMPLEMENTATION_DETAILS}}`) | packet rewriting (NAT, iptables or IPVS rules, conntrack), tunnels, IPs, ports, timers, library internals | packet-level behaviour of NAT gateways and load balancers, CIDR arithmetic, API retry and timeout values |
 | Reference diagrams | Theory, Lab 3 Overview, the Lab 1 network doc (all modules except identity) | to find in the learner's docs at step 4; a module without one gets `REVIEW` and a `Gaps` line |
 
 ## 10. Engine facts
@@ -308,8 +312,10 @@ Sources:
 - **Chat steps with no stated end, and clickable suggested questions.** A learner in `TRACE` did not know whether to keep answering or move on to `PREDICT`. Say how each chat step ends. NotebookLM's suggested-question chips under a reply turn retrieval into explanation, so tell the learner to ignore them.
 - **No scope.** The Theory file covers every topic, so in the control-loop module NotebookLM kept asking about networking (kube-proxy, iptables, conntrack) that the learner had not studied: *"lúc tôi học module 1 trên Notebooklm, nó cứ nhắc về network mà tôi ko hiểu gì hết… Biết là mở rộng tốt nhưng đừng để mở rộng sang phần khác"*. Every session now carries a `SCOPE` line, and both instruction blocks keep to it.
 - **"Go one level deeper" without a boundary.** In the control-loop module Gemini went deeper from Pods into HPA and Karpenter (Module 5). The notebook in its Knowledge holds every topic, so "deeper" became "elsewhere". The rule now reads "deeper inside the same module", every question is checked against the scope, and the learner can send `out of scope` to pull it back.
-- **A handover card sent on its own.** Gemini's rule 7 aims its first question at the card's open question, so it drifted to a topic from a later module (conntrack, during the control-loop module). Send the card and the step's prompt in one message, and keep the open question only if it belongs to the current module.
+- **A handover card sent on its own.** Gemini's rule 7 aims its first question at the card's open question, so it drifted to a topic from a later module (conntrack, during the control-loop module). Send the card and the step's prompt in one message, and keep the open question only if it belongs to the current module. Even then, a learner asked whether sending the card was a step of its own and where the `CONTEXT` prompt went. The *Save* step now says the card goes with the next step's prompt, and that step says "paste the card, paste this prompt under it, and send both as one message".
 - **Describing a dialog from memory instead of from its screen.** The Quiz step named three settings while the dialog showed seven, including the new *Question Types*. Every step that uses a dialog names every field the screenshot shows.
+- **Hedging a step for every case the engine might show.** *Listen back* first said: put today's misses and `!` lines first "in case the hosts do not get through them all", and keep only today's misses if the box stops you at a reported 500 characters. The learner: *"Tôi nghĩ chỉ cần paste weak links thôi, cần gì dài dòng vậy?"* Write the plain action ("paste all your `Weak links` lines"); keep unverified limits and fallbacks in *Engine facts*, and fix the step only if the learner hits the limit.
+- **Depth set by the docs instead of the goal.** Module 2 sent the learner to Lab 3 Overview's packet-by-packet walk and asked for "every address change and the node where it happens". NotebookLM followed the docs, and five of six weak links were implementation details (DNAT on the sending node, Calico IPIP, a connection pool's DNAT timing, conntrack). The learner: *"weaklinks gần như cả 1 module, so với những gì tôi đọc thì nó quá sâu xa… Nhu cầu tôi chỉ hiểu và nắm kiến thức nền thôi"*. The depth is now set at intake, written into both instruction blocks, and checked per module.
 - **Guessing where a button is.** UI steps come only from the user's screenshots or dated sources.
 - **Uploading the study guide itself as a source** makes the AI quiz about the method. Keep it out of the notebook.
 - **Asking the learner to recall IPs, ports or names from labs** is trivia. Scenarios may *show* them, but questions never ask for them.
