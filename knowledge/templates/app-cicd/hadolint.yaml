@@ -1,0 +1,21 @@
+# hadolint — Dockerfile lint, read by app-ci.yml (container job). Copy to the repo root as .hadolint.yaml.
+#
+# Errors fail the build; warnings and below are printed. rules/docker.md is the standard the
+# Dockerfile is held to (multi-stage, pinned base image, non-root USER, HEALTHCHECK).
+failure-threshold: error
+
+# Raised to error — each one is a house rule (rules/docker.md) hadolint only warns about:
+#   DL3002 last USER is root · DL3006 base image without a tag · DL3007 base image `latest`
+# Not DL3057 (HEALTHCHECK missing): it flags every stage of a multi-stage build, the final one
+# included or not. app-ci.yml checks the BUILT image instead — non-root blocks, no HEALTHCHECK warns.
+override:
+  error: [DL3002, DL3006, DL3007]
+
+# Accepted rule exceptions, one line each with the reason. Prefer an inline
+# `# hadolint ignore=DLxxxx` on the one instruction it applies to.
+ignored: []
+
+# Uncomment to allow base images only from registries you trust (rule DL3026):
+# trustedRegistries:
+#   - public.ecr.aws
+#   - docker.io

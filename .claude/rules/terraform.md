@@ -55,3 +55,7 @@ globs:
   fmt/validate/tflint/checkov/trivy on every PR touching `.tf` — the local gate alone is not enough
 - Never run `terraform apply -auto-approve` in production
 - Always use `terraform plan -out=tfplan` then `terraform apply tfplan`
+- Production (and any environment others depend on) is applied **only from merged `main`**: clean
+  tree, `HEAD == origin/main`, plan from that commit — so what is live is what CI scanned and a
+  reviewer approved. A lab may be applied before its PR. The infra repo has no CD on purpose
+  (reasons and when to add plan-on-PR / drift detection: `knowledge/devops-workflow.md` Step 3)

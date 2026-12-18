@@ -11,7 +11,7 @@ This skill **bootstraps Claude Code Core for a new project** — auto-detects th
 
 ## 1. Install (once per machine)
 
-The skill lives in the `claude-code-guideline` repo. To make it available from any project on your machine, symlink it into your user-level skills directory. The same applies to the other **pipeline skills** (`spec-architect`, `iac-implement`, `infra-review`, `infra-document`, `secret-scan`) — they are cross-project personal tools, so symlink them too (especially `spec-architect`, which runs **before** a project's `.claude/` even exists):
+The skill lives in the `claude-code-guideline` repo. To make it available from any project on your machine, symlink it into your user-level skills directory. The same applies to the other **pipeline skills** (`spec-architect`, `iac-implement`, `ansible-implement`, `app-cicd`, `infra-review`, `infra-document`, `secret-scan`) — they are cross-project personal tools, so symlink them too (especially `spec-architect`, which runs **before** a project's `.claude/` even exists):
 
 > ⚠️ This symlinks **from** the guideline repo — it must already be **cloned** (and these paths assume
 > where). Set `GUIDE` to your clone. This is only the symlink step; the full new-machine setup (clone
@@ -20,7 +20,7 @@ The skill lives in the `claude-code-guideline` repo. To make it available from a
 ```bash
 GUIDE=~/Documents/Devops/claude-code-guideline   # <-- set to wherever YOU cloned the guideline repo
 mkdir -p ~/.claude/skills ~/.claude/workflows ~/.claude/agents
-for s in init-project spec-architect iac-implement infra-review infra-document secret-scan; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan; do
   ln -sfn "$GUIDE/.claude/skills/$s" ~/.claude/skills/$s
 done
 # /infra-review runs this from ~/.claude/workflows/ (machine-independent path)
@@ -36,14 +36,15 @@ done
 Verify (each must resolve — catches dangling symlinks from a wrong `GUIDE`):
 
 ```bash
-for s in init-project spec-architect iac-implement infra-review infra-document secret-scan; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan; do
   readlink -f ~/.claude/skills/$s/SKILL.md >/dev/null 2>&1 && echo "ok $s" || echo "DANGLING $s — fix GUIDE/clone"
 done
 ```
 
-> These six form the DevOps pipeline `/spec-architect → /init-project → /iac-implement →
-> /infra-review → /infra-document → /secret-scan`. See [`devops-workflow.md`](devops-workflow.md)
-> for the full flow and the human approval gates (G1–G6).
+> These form the DevOps pipeline `/spec-architect → /init-project → /iac-implement →
+> (/ansible-implement) → /infra-review → /infra-document → /secret-scan`, plus `/app-cicd` (G3c) in
+> each application repo. See [`devops-workflow.md`](devops-workflow.md) for the full flow and the
+> human approval gates (G1–G6, G3b, G3c).
 
 > **Why a symlink instead of a copy?**
 > When you `git pull` the guideline repo to update the skill, every project picks up the new version automatically.
@@ -203,7 +204,7 @@ Once the skill finishes:
 ## 5. Keeping a project up to date — `--sync` vs. re-run
 
 The skill **copies** skills/agents/rules into `<project>/.claude/` (it does **not** symlink them).
-Copies are deliberate — see [§6](#6-why-copy-not-symlink-for-project-content). The trade-off is
+Copies are deliberate — see [§6](#6-project-claude-is-gitignored--copied-not-committed-not-symlinked). The trade-off is
 that copies go stale when the guideline repo is updated. There are two ways to refresh.
 
 ### Option A — `/init-project --sync` (refresh in place)

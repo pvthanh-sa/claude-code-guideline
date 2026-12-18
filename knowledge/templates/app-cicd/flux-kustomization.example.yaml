@@ -1,0 +1,36 @@
+# Flux equivalent of argocd-application.example.yaml — for a cluster that already runs Flux.
+# Lives in the GitOps repo (or the cluster's Flux bootstrap repo), not the app repo. Pairs with
+# app-cd-gitops.yml, which writes the image digest into
+#   apps/<app>/overlays/<env>/kustomization.yaml  (images[].newName + images[].digest)
+# Installing Flux itself is cluster infrastructure (Terraform / flux bootstrap in the infra repo),
+# never a side effect of an app pipeline.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: <gitops-repo>
+  namespace: flux-system
+spec:
+  interval: 1m
+  url: https://github.com/<org>/<gitops-repo>.git
+  ref:
+    branch: main
+  secretRef:
+    name: <gitops-repo>-read     # read-only deploy key or GitHub App token; Flux never writes here
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: <app>-<env>
+  namespace: flux-system
+spec:
+  interval: 5m                   # also the drift-correction period: a hand edit is reverted to Git
+  sourceRef:
+    kind: GitRepository
+    name: <gitops-repo>
+  path: ./apps/<app>/overlays/<env>
+  targetNamespace: <app>-<env>
+  prune: true                    # a resource removed from Git is removed from the cluster
+  wait: true                     # Ready only when the rollout is healthy
+  timeout: 5m
+  # Production: same object. The gate is the pull request app-cd-gitops.yml opens on the GitOps
+  # repo — merging it is the rollout.

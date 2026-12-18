@@ -53,6 +53,9 @@ provisioning (Terraform/cloud), configuration management (Ansible over existing 
 - **Environments:** which of develop / demo / staging / production; same or different accounts
 - **Compliance / sensitivity:** PII / healthcare / finance? any standard (HIPAA/PCI/SOC2)?
 - **Integrations:** CI/CD platform, existing accounts, external services
+- **Application repos:** which server/client repos deploy onto this stack, their branch →
+  environment map, and the GitHub plan they live on (fills §8.2 — `/iac-implement` creates their
+  deploy roles narrowed in the first apply)
 - **Acceptance:** how will the human verify this is done? (fills §11 — see Phase 4)
 
 **If the stack provisions cloud infrastructure, also ask:**
@@ -224,6 +227,14 @@ values.
 ## 8.1 Deferred to configuration management (Ansible — omit if the stack has no hosts)
 | In-guest concern | Handled by | Values needed from Terraform |
 - **Not automatable** (stays a human runbook step): <…>
+
+## 8.2 Application delivery (Stage 3c — omit if no app repo deploys onto this stack)
+> One OIDC deploy role per app repo **per environment**, trusting exactly
+> `repo:<org>/<repo>:environment:<env>`, least-privilege for its target — `/iac-implement` creates
+> them in the first apply, so onboarding the app needs no second infra change.
+| App repo (`org/repo`) | Kind | Target | Branch → environment | Runtime secrets |
+- **GitHub plan of the app repos:** <Free | Pro | Team | Enterprise Cloud> — private repo: Free has no
+  environments; Pro/Team no Required reviewers; Enterprise Cloud all
 
 ## 9. Decisions needing the human (open at G1)
 > Recommendation = Claude proposes the best technical option + reason; you confirm/change.

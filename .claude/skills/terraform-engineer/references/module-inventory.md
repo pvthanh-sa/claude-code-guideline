@@ -1,6 +1,6 @@
 # Module Inventory
 
-Reference: `custom-infrastructure/modules/` (32 modules) + `scheduled_ecs_task_modules/` (4 modules)
+Reference: `custom-infrastructure/modules/` (the catalog with every module is the library's `MODULES.md`)
 
 ---
 
@@ -99,16 +99,21 @@ module "network" {
 **Purpose:** ECS service with task definition, load balancer integration, and CodeDeploy blue-green support.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `cluster_id`, `vpc_id`, `subnet_ids` | `service_name`, `task_definition_arn` |
-| `container_port`, `container_names`, `ecr_image_uri` | `security_group_id`, `task_role_arn` |
-| `target_group_blue_arn`, `target_group_green_arn` | `execution_role_arn`, `log_group_name` |
-| `cpu`, `memory`, `desired_count`, `load_balancer_type` | |
-| `region`, `environment_variables`, `secrets` | |
+| `app_name`, `region`, `cluster_name`, `vpc_id`, `subnet_ids` | `service_name`, `task_definition_family`, `task_definition_arn` |
+| `container_names`, `container_port`, `repository_url`, `repository_arn`, `bootstrap_image_tag` | `ecs_task_role_arn`, `ecs_task_execution_role_arn` |
+| `http_prod_listener_arn`, `http_test_listener_arn`, `load_balancer_type`, `nlb_arn` | `lb_target_group_blue_arn`, `lb_target_group_green_arn` |
+| `task_cpu_size`, `task_memory_size`, `desired_task_count`, `cpu_architecture` | `ecs_security_group_id`, `ecs_cloudwatch_log_group_name` |
+| `create_app_secret`, `secret_arns` | `app_secrets_arn` |
 
 Key patterns:
 - `deployment_controller { type = "CODE_DEPLOY" }` for blue-green
 - `lifecycle { ignore_changes = [load_balancer, task_definition] }` when CodeDeploy manages
 - Container definitions via `templatefile()` from `.json.tpl` files
+- **No environment-variable or secret inputs.** The bootstrap revision is registered with empty
+  `environment` and `secrets`; the module creates (optionally) one empty `<app_name>-secrets`
+  container and grants the task read access. The wiring belongs to the deploy pipeline: the app
+  CI/CD kit renders it from `deploy/ecs/<env>.env` (plain) and `deploy/ecs/<env>.secrets` (keys of
+  `app_secrets_arn`) — `knowledge/templates/app-cicd/README.md` → *Runtime config and secrets*
 
 ### ecs_server(sample)
 **Purpose:** Sample ECS server configuration for reference.
@@ -176,28 +181,37 @@ Key patterns:
 ## 6. Security & IAM
 
 ### iam_role
-**Purpose:** Reusable IAM role module with policy attachments.
+**Purpose:** Reusable service-principal IAM role with managed-policy attachments and optional inline policies.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `role_name_suffix`, `service_principals` | `role_arn`, `role_name`, `role_id` |
-| `policy_arns_map`, `inline_policy`, `tags` | |
+| `name`, `identifier` (service principal), `policy_arns_map` | `iam_role_arn`, `iam_role_name` |
+| `description`, `inline_policies` (`{ name = { policy = <JSON> } }`), `tags` | |
 
 ```hcl
 module "ecs_task_role" {
-  source             = "../../modules/iam_role"
-  app_name           = var.app_name
-  role_name_suffix   = "ecs-task-role"
-  service_principals = ["ecs-tasks.amazonaws.com"]
-  policy_arns_map    = { s3 = aws_iam_policy.s3_access.arn }
-  tags               = local.tags
+  source          = "../../modules/iam_role"
+  name            = "${local.app_name}-ecs-task-role"
+  identifier      = "ecs-tasks.amazonaws.com"
+  policy_arns_map = { s3 = aws_iam_policy.s3_access.arn }
+  inline_policies = { "read-config" = { policy = data.aws_iam_policy_document.read_config.json } }
+  tags            = local.tags
 }
 ```
 
 ### aws_oidc_with_github_actions
-**Purpose:** GitHub Actions OIDC provider + IAM role for CI/CD (ECR push, ECS deploy, CodeDeploy, S3, CloudFront).
+**Purpose:** GitHub Actions OIDC provider + an IAM role trusted by exact workflow claims. Fail-closed.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `github_org`, `github_repo` | `role_arn`, `oidc_provider_arn` |
+| `app_name`, `github_org`, `github_repositories`, `subject_claims` (required), `create_oidc_provider` | `iam_role_arn`, `iam_role_name`, `oidc_provider_arn` |
+| `iam_role_name`, `attach_default_permissions_policy` (default false), `passrole_target_role_arns` | `iam_policy_arn` |
+
+`subject_claims` has no default, is matched with `StringEquals`, rejects `*`/`?`, and each claim must
+name a repo in `github_repositories` — one role per environment with
+`subject_claims = ["repo:<org>/<repo>:environment:<env>"]`. The role has **no permissions** unless the
+caller attaches the target's least-privilege policy to `iam_role_name` (`/iac-implement` Phase 3,
+*Deploy roles for application repos*). `attach_default_permissions_policy = true` is lab only:
+ECR/ECS/CodeDeploy/CloudFront/S3 on `Resource: "*"`.
+One OIDC provider per account: `create_oidc_provider = false` on every role after the first.
 
 ### waf_standard
 **Purpose:** WAFv2 with service-type presets (CloudFront, ALB, API Gateway, AppSync, Cognito, App Runner).
@@ -222,8 +236,9 @@ Service presets configure rate limits and managed rule groups automatically base
 **Purpose:** S3 bucket for frontend hosting with CloudFront OAC integration and optional CloudFront functions.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `cloudfront_distribution_arn` | `bucket_id`, `bucket_arn`, `bucket_domain_name` |
-| `enable_versioning` | |
+| `app_name`, `domains`, `acm_certificate_arn`, `route_53_zone_id` | `bucket_name`, `bucket_id`, `bucket_arn` |
+| `routing_mode` (`spa` / `nextjs` / `none`), `spa_mode` (set `false` with a router — default `true` answers a missing asset with index.html + 200) | `cloudfront_distribution_id`, `cloudfront_distribution_arn`, `cloudfront_domain_name` |
+| `create_cloudfront_function` + `basic_auth_password`, `canonical_domain` (nextjs only), `price_class` | `website_urls`, `basic_auth_secret_arn` |
 
 ### s3_backend_storage
 **Purpose:** S3 bucket for backend application storage (uploads, attachments, etc.).
@@ -288,39 +303,47 @@ Monitors: CPU utilization, memory utilization, log pattern matching (ERROR, CRIT
 **Purpose:** AWS CodeDeploy application and deployment group for ECS blue-green deployments.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `ecs_cluster_name`, `ecs_service_name` | `app_name`, `deployment_group_name` |
-| `listener_arn`, `target_group_blue_name`, `target_group_green_name` | `codedeploy_role_arn` |
-| `appspec_template_vars` | |
+| `app_name`, `ecs_cluster_name`, `ecs_service_name` | `s3_bucket_name` |
+| `lb_listener_prod_arn`, `lb_listener_test_arn`, `lb_target_group_blue_name`, `lb_target_group_green_name` | `create_deployment_script` |
+| `task_definition_arn`, `container_name`, `container_port`, `deployment_config_name` | (app = `app_name`, group = `<app_name>-dg` — no outputs) |
+| `alarm_names` (≤ 10, rollback on ALARM), `termination_wait_time_in_minutes` (default 1), `appspec_retention_days` (default null = never expire the live keys) | |
 
 ---
 
-## 11. Scheduled Tasks (`scheduled_ecs_task_modules/`)
+## 11. Scheduled Tasks
+
+Reference environment: `environments/scheduled_ecs_task_sample` (EventBridge → Fargate batch job,
+release by pinned image, deploy role with ECR push only).
 
 ### ecs_scheduled_task
-**Purpose:** ECS Fargate task definition and cluster for scheduled/one-off tasks.
+**Purpose:** ECS cluster, Fargate task definition, log group, execution and task roles for a scheduled job.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `ecr_image_uri`, `cpu`, `memory` | `cluster_arn`, `task_definition_arn` |
-| `environment_variables`, `secrets`, `region` | `task_role_arn`, `execution_role_arn` |
+| `app_name`, `ecr_image_uri` (`<repo>@sha256:…` or `<repo>:<tag>`; `:latest` and untagged rejected), `cluster_name` | `cluster_arn`, `cluster_name`, `task_definition_arn`, `task_definition_family` |
+| `task_cpu`, `task_memory`, `container_environment`, `container_secrets`, `task_role_policy_arns`, `task_execution_role_policy_arns` | `task_role_arn`, `task_execution_role_arn`, `log_group_name` |
 
 ### scheduled_task_eventbridge
-**Purpose:** EventBridge rule for scheduling ECS tasks on cron expressions.
+**Purpose:** EventBridge schedule rule and its role, starting an ECS task or a Lambda.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `schedule_expression`, `cluster_arn` | `rule_arn` |
-| `task_definition_arn`, `subnet_ids`, `security_group_ids` | |
+| `app_name`, `schedule_expression`, `target_type` (`ecs`/`lambda`), `enable_rule` | `rule_name`, `rule_arn`, `eventbridge_role_arn` |
+| `ecs_cluster_arn`, `ecs_task_definition_arn`, `ecs_pass_role_arns` (task + execution role; empty = any role to ecs-tasks), `ecs_subnet_ids`, `ecs_security_group_ids` | |
+
+The role may `ecs:RunTask` that task definition in that cluster only.
 
 ### cloudwatch_alarm_ecs_scheduled_task
-**Purpose:** Monitoring for scheduled ECS task failures (log pattern matching).
+**Purpose:** Scheduled-task alarms — error lines in the log (metric filters), CPU and memory.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `log_group_name`, `alarm_actions` | `alarm_arns` |
+| `app_name`, `cluster_name`, `log_group_name`, `chatbot_alert_sns_topic_arn` | `task_failed_alarm_arn`, `log_errors_alarm_arn` |
+| `task_failure_log_pattern`, `log_error_pattern`, `cpu_high_threshold`, `memory_high_threshold` | `cpu_high_alarm_arn`, `memory_high_alarm_arn` |
 
 ### cloudwatch_alarm_eventbridge
-**Purpose:** EventBridge invocation monitoring (heartbeat — alert if task doesn't run).
+**Purpose:** Rule alarms — failed invocations, throttling, heartbeat (the rule stopped firing), optional DLQ.
 | Key Inputs | Key Outputs |
 |------------|-------------|
-| `app_name`, `rule_name`, `alarm_actions` | `alarm_arns` |
+| `app_name`, `rule_name`, `chatbot_alert_sns_topic_arn` | `failed_invocations_alarm_arn`, `invocations_low_alarm_arn` |
+| `enable_invocations_monitoring`, `invocations_low_period`, `enable_dlq_monitoring`, `dlq_name` | `throttled_rules_alarm_arn`, `dlq_messages_alarm_arn` |
 
 ---
 

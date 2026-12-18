@@ -148,14 +148,31 @@ data "aws_iam_policy_document" "github_actions_assume" {
       values   = ["sts.amazonaws.com"]
     }
 
+    # Exact subjects, one role per environment. `repo:<org>/<repo>:*` would let ANY workflow run —
+    # any branch, any PR from a collaborator, any tag — assume the role; `:environment:<env>` binds
+    # it to jobs that declare that GitHub Environment, whose deployment-branch policy and reviewers
+    # then decide who gets the credentials.
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_org}/${var.github_repo}:*"]
+      values   = ["repo:${var.github_org}/${var.github_repo}:environment:${var.environment}"]
     }
   }
 }
 ```
+
+The module library's `aws_oidc_with_github_actions` builds exactly this trust and refuses anything
+wider: `subject_claims` is required, matched with `StringEquals`, and a `*`, `?`, empty list or repo
+outside `github_repositories` fails the plan. The role gets no permissions of its own — attach the
+target's policy to `iam_role_name`; `attach_default_permissions_policy = true` is a lab-only policy on
+`Resource: "*"` that includes S3 write/delete on every bucket, Terraform state included:
+
+```hcl
+subject_claims = ["repo:${var.github_org}/${var.app_repo}:environment:${var.environment}"]
+```
+
+The least-privilege policy per deploy target (ECS, GitOps, static) is in the app CI/CD kit:
+`knowledge/templates/app-cicd/README.md` → *IAM — least privilege per target*.
 
 ## Network Security
 

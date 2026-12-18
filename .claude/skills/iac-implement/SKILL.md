@@ -211,6 +211,72 @@ Honor all conventions: naming `${var.app_name}-<resource-type>`, tagging
 `merge(var.tags, { Name = "...", ManagedBy = "Terraform" })`, `for_each` over `count`,
 `data.aws_iam_policy_document` for IAM, `sensitive = true` for secret outputs.
 
+### Deploy roles for application repos (spec §8.2)
+
+When the spec lists app repos (§8.2), create their deploy identity **in this apply**, so onboarding
+an app does not need a second plan/apply after `/app-cicd`. Write `github-deploy.tf` in the
+environment directory with, per app repo:
+
+- `module "aws_oidc_with_github_actions"` (one per app; `create_oidc_provider = false` on all but the
+  first role in the account) with `subject_claims = ["repo:<org>/<repo>:environment:<this env>"]`.
+  The module is fail-closed: `subject_claims` is required and exact (`StringEquals`; `*`, `?`, an
+  empty list or a repo outside `github_repositories` fail the plan), and the role holds no
+  permissions until you attach them. Leave `attach_default_permissions_policy` at its `false`
+  default — `true` is a lab-only `Resource: "*"` policy over ECR/ECS/CodeDeploy/S3/CloudFront, S3
+  write/delete on every bucket (Terraform state included).
+- the target's least-privilege policy from `knowledge/templates/app-cicd/README.md` → *IAM — least
+  privilege per target*, built with `data.aws_iam_policy_document` and attached to the module's
+  `iam_role_name`. CodeDeploy actions scoped to `application:<app>` / `deploymentgroup:<app>/<dg>`;
+  `s3:PutObject` on the rotation AppSpec key only where `rds_rotation_rollout` is deployed.
+- one output, `app_deploy_contract`, that Stage 3c loads into the app repo's GitHub Environment in
+  one command (kit README → *GitHub setup*, step 2): a map keyed by `org/repo`, each value the
+  **non-sensitive** variables of README → *Terraform → GitHub Environment*. Nothing that embeds the
+  account ID goes in it — `AWS_ACCOUNT_ID` and `APP_SECRETS_ARN` stay secrets, set separately:
+
+  ```hcl
+  # environments/<env>/github-deploy.tf
+  output "app_deploy_contract" {
+    description = "GitHub Environment variables per app repo for this environment (non-sensitive) — loaded by the app-cicd README's step 2"
+    value = {
+      "<org>/<api-repo>" = {                    # target ecs
+        AWS_REGION                  = var.region
+        AWS_DEPLOY_ROLE_NAME        = module.github_deploy_api.iam_role_name
+        ECR_REPOSITORY              = regex("^[^/]+/(.+)$", module.ecr_api.repository_url)[0]   # name only — the URL carries the account ID
+        ECS_CLUSTER                 = module.ecs_cluster.cluster_name
+        ECS_SERVICE                 = module.ecs_api.service_name
+        ECS_TASK_FAMILY             = module.ecs_api.task_definition_family
+        CONTAINER_NAME              = local.api_container_name   # the values you passed the modules:
+        CONTAINER_PORT              = local.api_container_port   # `ecs` and `codedeploy` do not output them
+        CODEDEPLOY_APPLICATION      = local.api_app_name
+        CODEDEPLOY_DEPLOYMENT_GROUP = "${local.api_app_name}-dg"
+      }
+      "<org>/<web-repo>" = {                    # target static
+        AWS_REGION                 = var.region
+        AWS_DEPLOY_ROLE_NAME       = module.github_deploy_web.iam_role_name
+        S3_BUCKET                  = module.s3_frontend.bucket_name
+        CLOUDFRONT_DISTRIBUTION_ID = module.s3_frontend.cloudfront_distribution_id
+      }
+    }
+  }
+  ```
+
+  Use the real output names of the modules you called (check each module's `outputs.tf`); an output a
+  module does not have is a local holding the value you passed it, never a guess.
+
+The targets themselves, for the same §8.2 rows:
+
+- **static** → `s3_frontend` with `routing_mode = "spa"` (`"nextjs"` for a Next.js static export) and
+  `spa_mode = false`: the router serves the routes, and a missing asset stays a 404 instead of
+  `index.html` with a 200. `spa_mode = true` only when the app has routes whose last segment holds a
+  dot — say why in the spec.
+- **ecs, production** → `codedeploy` with `alarm_names` (the service's target-group 5xx and
+  unhealthy-host alarms) and `termination_wait_time_in_minutes = 15`, so a release that starts failing
+  is rolled back by CodeDeploy rather than reported by the pipeline afterwards. Labs keep the defaults.
+  Leave `appspec_retention_days` at `null` wherever `rds_rotation_rollout` reads the AppSpec.
+
+Spec §8.2 empty or absent → no deploy roles; say so in the G3 report. An app added later is a new
+§8.2 row and a normal G3 plan.
+
 ## Phase 3.5: Install the CI security gate (defense-in-depth)
 
 The local validate chain (Phase 4) is **Layer 2** — it only runs when a human runs this skill.
@@ -236,9 +302,9 @@ elif ! cmp -s "$TPL" "$DST"; then cp "$TPL" "$DST"; echo "refreshed $DST (was st
 else echo "ok       $DST (current)"; fi
 ```
 
-It runs `fmt → validate → tflint → Checkov (report) → Trivy config (blocks on HIGH/CRITICAL)` on PRs
-touching `.tf`, uploading SARIF to the Security tab (details + tuning: `$GUIDELINE/knowledge/templates/iac-scan/README.md`).
-Tell the user to mark the `iac-scan` check **Required** in branch protection. It's tracked — commit it
+It runs `fmt → validate → tflint → Checkov (report) → Trivy config (blocks on HIGH/CRITICAL; the tree,
+then each root with its own tfvars)` on every PR and push to main, uploading SARIF to the Security tab (details + tuning: `$GUIDELINE/knowledge/templates/iac-scan/README.md`).
+Tell the user to mark its check — named `fmt / validate / lint / misconfig`, the job name, not the file name — **Required** in branch protection. It's tracked — commit it
 with the IaC (the user controls when). This complements the secret-scan CI gate (Stage 6), not replaces it.
 
 ## Phase 4: Validate chain (per terraform.md)
@@ -252,24 +318,103 @@ terraform fmt -recursive
 terraform init -backend=false   # validate without touching remote state
 terraform validate
 
-# Scanners: distinguish "not installed" from "ran clean" — DON'T let `|| true` mask a missing tool
-# as a pass (that gives false coverage confidence in the G3 report).
+# A scanner that is not installed is a FAILED gate, not a skipped one: G3 is where the change is
+# approved and applied, and the CI gate only runs later, on a push. Test presence by RUNNING the tool.
+fail=0
 for tool in tflint checkov trivy; do
-  command -v "$tool" >/dev/null || echo "NOTE: $tool not installed — SKIPPED locally (the CI iac-scan gate still runs it on PR)."
+  "$tool" --version >/dev/null 2>&1 || { echo "FAIL: $tool does not run — install it (Guide §1.0) and re-run"; fail=1; }
 done
-command -v tflint  >/dev/null && { tflint --recursive --format compact --minimum-failure-severity=error || true; }  # errors block; warnings just print (matches CI)
-command -v checkov >/dev/null && { checkov -d . --quiet --soft-fail || true; }   # report-only (matches CI)
-command -v trivy   >/dev/null && { trivy config . --severity HIGH,CRITICAL || true; }   # 2nd misconfig scanner; different ruleset than checkov
+[ "$fail" = 0 ] || exit 1
+tflint --recursive --format compact --minimum-failure-severity=error || fail=1   # errors block (matches CI)
+checkov -d . --quiet --soft-fail                                                # report-only (matches CI)
+# Trivy blocks on HIGH/CRITICAL, exactly as CI (iac-scan.yml step 5): each Terraform root with ITS OWN
+# tfvars and ITS OWN exceptions (<root>/.trivyignore.yaml), then the rest of the tree. Without
+# --tf-vars Trivy evaluates variable defaults only and misses e.g. 0.0.0.0/0 set in terraform.tfvars.
+empty=$(mktemp --suffix=.yaml); printf 'misconfigurations: []\n' > "$empty"
+ignore_for() { if [ -f "$1/.trivyignore.yaml" ]; then echo "$1/.trivyignore.yaml"; else echo "$empty"; fi; }
+[ -f .trivyignore ] && { echo "FAIL: .trivyignore applies to every environment — move each entry to <root>/.trivyignore.yaml"; fail=1; }
+# Every exception entry: a statement and an expired_at at most a year out — checked per entry on the
+# parsed YAML, the same checks as iac-scan.yml step 5. Anything else in the file fails.
+python3 -c 'import yaml' 2>/dev/null || { echo "FAIL: PyYAML missing — pip install pyyaml (or dnf/apt install python3-yaml)"; fail=1; }
+validator=$(mktemp --suffix=.py)
+cat > "$validator" <<'PY'
+import datetime, sys, yaml
+bad = False
+def err(f, msg):
+    global bad
+    bad = True
+    print(f"FAIL: {f}: {msg}")
+for f in sys.argv[1:]:
+    try:
+        doc = yaml.safe_load(open(f, encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        err(f, f"not valid YAML: {e}".replace("\n", " ")); continue
+    if not isinstance(doc, dict) or set(doc) - {"misconfigurations"}:
+        err(f, "only a misconfigurations: list belongs in a Terraform exception file"); continue
+    entries = doc.get("misconfigurations") or []
+    if not isinstance(entries, list):
+        err(f, "misconfigurations: must be a list"); continue
+    for i, e in enumerate(entries, 1):
+        if not isinstance(e, dict) or not str(e.get("id") or "").strip():
+            err(f, f"entry {i} has no id"); continue
+        name = e["id"]
+        if set(e) - {"id", "statement", "expired_at", "paths"}:
+            err(f, f"{name}: unexpected keys {sorted(set(e) - {'id', 'statement', 'expired_at', 'paths'})}")
+        if not str(e.get("statement") or "").strip():
+            err(f, f"{name}: needs statement: — why the risk is accepted")
+        exp = e.get("expired_at")
+        if isinstance(exp, str):
+            try:
+                exp = datetime.date.fromisoformat(exp)
+            except ValueError:
+                exp = None
+        if not isinstance(exp, datetime.date):
+            err(f, f"{name}: needs expired_at: YYYY-MM-DD — when it is looked at again")
+        elif exp > datetime.date.today() + datetime.timedelta(days=366):
+            err(f, f"{name}: expired_at {exp} is more than a year out — re-approve yearly")
+sys.exit(1 if bad else 0)
+PY
+find . -name .trivyignore.yaml -not -path '*/.terraform/*' -print0 | xargs -0 -r python3 "$validator" || fail=1
+roots=$(grep -rlE '^[[:space:]]*(provider[[:space:]]+"|backend[[:space:]]+")' --include='*.tf' . \
+          | grep -v '/\.terraform/' | xargs -r -n1 dirname | sed 's|^\./||' | sort -u)
+skip=(); for d in $roots; do [ "$d" = . ] || skip+=(--skip-dirs "$d"); done
+trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 \
+  --misconfig-scanners terraform,dockerfile,kubernetes,helm,cloudformation,azure-arm \
+  --ignorefile "$(ignore_for .)" "${skip[@]}" . || fail=1
+for d in $roots; do
+  args=(); for f in "$d/terraform.tfvars" "$d"/*.auto.tfvars; do [ -f "$f" ] && args+=(--tf-vars "$f"); done
+  trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 \
+    --misconfig-scanners terraform,dockerfile,kubernetes,helm,cloudformation,azure-arm \
+    --ignorefile "$(ignore_for "$d")" "${args[@]}" "$d" || fail=1   # a manifest inside a root too
+done
+[ "$fail" = 0 ] && echo "LOCAL GATE: PASS" || echo "LOCAL GATE: FAIL — fix the findings above before the plan"
 ```
 
 Run **both** Checkov and Trivy — their rulesets differ, so each catches misconfigs the other misses
-(this is the production norm). Report counts from each, and **report any tool that was SKIPPED as
-"not run" — never as clean** (the CI gate below runs them all regardless).
+(this is the production norm). Report counts from each. A **tflint error or a Trivy HIGH/CRITICAL is a
+hard stop**: fix it (or record a spec-justified exception, below) and re-run — do not
+present G3 with a red local gate, because the human applies from G3 and CI only sees the change
+after that. Checkov stays report-only (it has no severity threshold), its counts in the report.
 
-**Suppressing a Trivy finding (`.trivyignore`) — scope it to THIS project.** When a HIGH/CRITICAL
-finding is a deliberate, spec-recorded decision (e.g. SSE-S3 not CMK, no-WAF lab), add a
-project-local `.trivyignore` entry with a comment justifying it and citing the spec section (`§5`,
-`§9a`). **Never copy another project's `.trivyignore` wholesale** — inherited entries either suppress
+**Suppressing a Trivy finding — scope it to THIS environment.** When a HIGH/CRITICAL finding is a
+deliberate, spec-recorded decision (e.g. SSE-S3 not CMK, no-WAF lab), add an entry to that Terraform
+root's own `<root>/.trivyignore.yaml` — `id`, `statement` (the reason, citing the spec section `§5` /
+`§9a`) and `expired_at` (when it is looked at again, at most a year out; Trivy stops honouring it
+after that date). The gate fails an entry missing either field, a key it does not know, and a
+repo-wide `.trivyignore`: Trivy applies that one
+to every environment, so a lab exception would silence production. A finding outside any root
+(a Dockerfile, a shared module on its defaults) goes in `.trivyignore.yaml` at the repo root, with
+`paths:` relative to it.
+
+```yaml
+# environments/lab/.trivyignore.yaml
+misconfigurations:
+  - id: AWS-0107
+    statement: "lab only — SSH from the office range; spec §9a"
+    expired_at: 2027-06-30
+```
+
+**Never copy another project's exception file wholesale** — inherited entries either suppress
 rules for resources this project doesn't have (dead, misleading) or, worse, silently suppress a
 *real* finding the sibling accepted but this project shouldn't. Start empty, add only what actually
 fires here, and **re-run `trivy config` after editing it** to confirm the gate is still green (an
@@ -349,7 +494,8 @@ run silently reverts it.
 ### New modules (if any): [name + reason — project-local under ./modules/, designed reusable; say the word to promote upstream]
 
 ### Validate chain (local — Layer 2):
-- fmt ✓  validate ✓  tflint [n issues]  checkov [n failed]  trivy config [n HIGH/CRIT]  [IAM Access Analyzer: n findings | n/a]
+- fmt ✓  validate ✓  tflint [0 errors]  checkov [n failed — report only]  trivy config [0 HIGH/CRIT, tree + per-root tfvars]  [IAM Access Analyzer: n findings | n/a]
+### Deploy roles (spec §8.2): [per app repo: role, trust `repo:<org>/<repo>:environment:<env>`, policy] | none — §8.2 empty
 ### CI gate (Layer 3): .github/workflows/iac-scan.yml [installed/refreshed/current] — mark its check Required in branch protection
 
 ### terraform plan: [summary: +X / ~Y / -Z resources]
@@ -358,6 +504,17 @@ run silently reverts it.
 👉 Review the plan above. Once approved:
    - `terraform apply tfplan`  (you run it — I do NOT auto-apply)
    - or review first: `/infra-review <env-dir>`
+👉 Production / an environment others depend on — apply only from merged main (devops-workflow Step 3):
+   git fetch origin && test -z "$(git status --porcelain)" && \
+     test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" && \
+     terraform plan -out=tfplan && terraform apply tfplan
+   A lab may be applied before the push; its PR comes before its next apply.
+👉 After apply, if §8.2 lists app repos — Stage 3c, in EACH app repo, its own session:
+   cd <app-repo> && claude
+   /app-cicd --infra <absolute path of this env dir>
 ```
+
+List the §8.2 repos by name in that block, with the real env-dir path. Nothing else starts Stage 3c:
+it runs in another repo, and only the human can invoke it.
 
 **Do not run `terraform apply`. Do not commit.** Wait for the human.

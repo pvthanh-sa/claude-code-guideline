@@ -6,6 +6,8 @@ This is the **hands-on, step-by-step** guide for the whole process:
 Receive request → /spec-architect → /init-project → /iac-implement → /infra-review → /infra-document → /secret-scan → git push
                        (G1)             (G2)            (G3)             (G4)             (G5)             (G6)
                                           (you run `terraform apply tfplan` yourself after G3)
+                                                              │
+                         each server / client repo:   /app-cicd (G3c) → /secret-scan (G6) → git push
 ```
 
 > **Difference vs `devops-workflow.md`:** that file is the _quick reference map_ (short, for
@@ -31,19 +33,23 @@ Receive request → /spec-architect → /init-project → /iac-implement → /in
 > all run in that one project session** — don't open a new session between them: the `/infra-review`
 > results stay in context and flow into `/infra-document`. If it gets long, use `/compact` (not a
 > new session). The G4 report is also saved to `docs/reviews/` so a later session can still read it.
+> **The exception is Stage 3c:** `/app-cicd` runs in each **application** repo, one session per repo
+> (`cd <app-repo> && claude`) — see [Step 3c](#step-3c--app-cicd-gate-g3c--each-application-repo).
 
 ---
 
 ## Table of contents
 
 1. [One-time setup](#1-one-time-setup)
-2. [Overview: 7 steps + 7 gates](#2-overview-7-steps--7-gates)
+2. [Overview: 8 steps + 8 gates](#2-overview-8-steps--8-gates)
 3. [Worked example](#3-worked-example)
 4. [Step 0 — Receive the request](#step-0--receive-the-request)
 5. [Step 1 — `/spec-architect` (Gate G1)](#step-1--spec-architect-gate-g1)
 6. [Step 2 — `/init-project` (Gate G2)](#step-2--init-project-gate-g2)
 7. [Step 3 — `/iac-implement` (Gate G3)](#step-3--iac-implement-gate-g3)
    - [Step 3b — `/ansible-implement` (Gate G3b — optional)](#step-3b--ansible-implement-gate-g3b--optional)
+   - [Step 3c — `/app-cicd` (Gate G3c — each application repo)](#step-3c--app-cicd-gate-g3c--each-application-repo)
+     — how it is started after Step 3: [3c.0 walk-through](#3c0-how-stage-3c-fits--the-walk-through)
 8. [Step 4 — `/infra-review` (Gate G4)](#step-4--infra-review-gate-g4)
 9. [Step 5 — `/infra-document` (Gate G5)](#step-5--infra-document-gate-g5)
 10. [Step 6 — `/secret-scan` (Gate G6)](#step-6--secret-scan-gate-g6)
@@ -88,8 +94,9 @@ some loudly (terraform, scanners), some **silently** (MCP servers just don't sta
 | `node`/`npx` | grafana MCP (only if used) | nvm / distro pkg |
 | `ansible-core` `ansible-lint` `yamllint` | **Stage 3b only.** You do **not** need to pre-install these: Stage 3b installs whatever is missing (`bootstrap-ansible.sh --ensure`) rather than letting a gate skip. Pre-install only if you want the doctor green or you are air-gapped | `.claude/skills/ansible-engineer/scripts/bootstrap-ansible.sh --dry-run` first — it picks venv/pyenv → pipx and refuses a bare system `pip3` (PEP 668) |
 | `molecule` (optional) | Stage 3b role testing in a container | same bootstrap script; needs `docker` |
-| `tflint` `checkov` `trivy` | Stage 3 local IaC scan (else SKIPPED, reported "not run") | see [`security-scans-cli.md`](security-scans-cli.md) §0 |
-| `betterleaks` (or `gitleaks`) | Stage 6 secret scan (hard-fails at G6 if none) | `brew install betterleaks` / binary / `docker pull ghcr.io/betterleaks/betterleaks:latest` |
+| `tflint` `checkov` `trivy` | Stage 3 local IaC gate — a missing one is a **FAIL** at G3, not a skip | see [`security-scans-cli.md`](security-scans-cli.md) §0 |
+| `gh` (GitHub CLI) + `jq` | Stage 3c: the GitHub setup commands `/app-cicd` prints (environments, variables, secrets, rulesets). Whoever runs them needs **admin** on the app repo — often not the person with Terraform state access (Step 3c.4) | [cli.github.com](https://cli.github.com/), then `gh auth login`; `jq` from the distro |
+| `betterleaks` (or `gitleaks`) | Stage 6 secret scan (hard-fails at G6 if none) | `brew install betterleaks` / binary / `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1` |
 | `drawio` (desktop CLI) | Stage 5 auto-exports `infra.png` from the diagram; without it Stage 5 falls back to manual export + a Mermaid mirror | deb/AppImage from [drawio-desktop releases](https://github.com/jgraph/drawio-desktop/releases); headless machines also need `xvfb` (`apt install xvfb`) |
 | `python3` | Stage 2 `/init-project` builds `.mcp.json` with it (hard-fails Phase 5 if absent); Stage 5 diagram validator `validate-drawio.py` (stencil catalog + geometry lint; uses `defusedxml` if present) | preinstalled on most distros; else `apt install python3` |
 | `openssl` | `scripts/mint-certs.sh` for **mTLS projects** (self-signed CA + client/server leaves) | preinstalled on Linux/macOS; else `apt install openssl` |
@@ -98,7 +105,7 @@ some loudly (terraform, scanners), some **silently** (MCP servers just don't sta
 
 ### 1.1 Symlink the pipeline skills + workflow + reviewer agents
 
-The 6 pipeline skills, the `infra-review` workflow, **and the reviewer agents it calls** are personal,
+The pipeline skills, the `infra-review` workflow, **and the reviewer agents it calls** are personal,
 cross-project tools → symlink them into `~/.claude/` so they're available from every project (and
 auto-update on `git pull`). Set `GUIDE` to your clone path (from §1.0) — the whole block uses it:
 
@@ -109,7 +116,7 @@ test -d "$GUIDE/.claude/skills" || { echo "STOP: $GUIDE/.claude/skills not found
 mkdir -p ~/.claude/skills ~/.claude/workflows ~/.claude/agents
 
 # Skills
-for s in init-project spec-architect iac-implement ansible-implement infra-review infra-document secret-scan claude-review-setup offload; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan claude-review-setup offload; do
   ln -sfn "$GUIDE/.claude/skills/$s" ~/.claude/skills/$s
 done
 
@@ -126,7 +133,7 @@ for a in infra-reviewer cost-optimizer security-auditor ansible-reviewer inciden
 done
 
 # Sanity: no dangling symlinks (each must resolve to a real file)
-for s in init-project spec-architect iac-implement ansible-implement infra-review infra-document secret-scan claude-review-setup offload; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan claude-review-setup offload; do
   readlink -f ~/.claude/skills/$s/SKILL.md >/dev/null 2>&1 && echo "ok  $s" || echo "DANGLING $s — check GUIDE / clone"
 done
 ```
@@ -135,9 +142,10 @@ done
 `bash "$GUIDE/.claude/skills/claude-review-setup/scripts/preflight.sh" --install` creates its link and
 verifies the kit and its tools.
 
-**Restart Claude Code**, type `/` — you should see all 8 commands: the 7 pipeline stages plus
-`/claude-review-setup` (installs the Claude PR review workflow into any repo — see
-[`templates/claude-review/README.md`](templates/claude-review/README.md)).
+**Restart Claude Code**, type `/` — you should see the 8 pipeline stages (including `/app-cicd`,
+which runs in application repos) plus `/claude-review-setup` (installs the Claude PR review workflow
+into any repo — see [`templates/claude-review/README.md`](templates/claude-review/README.md)) and
+`/offload`.
 
 > **Why symlink matters for file resolution:** each skill reaches back into the guideline repo for
 > the files it needs at runtime — templates (`iac-scan.yml`, `secret-scan/`, `infra-document-template.md`),
@@ -239,7 +247,7 @@ piece surfaces now (PASS/FAIL per line) instead of mid-pipeline:
 ```bash
 GUIDE=~/Documents/Devops/claude-code-guideline   # your guideline clone (from §1.0)
 echo "== skills/workflow/agents resolve (catches dangling symlinks) =="
-for s in init-project spec-architect iac-implement ansible-implement infra-review infra-document secret-scan claude-review-setup offload; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan claude-review-setup offload; do
   readlink -f ~/.claude/skills/$s/SKILL.md >/dev/null 2>&1 && echo "ok  skill $s" || echo "FAIL skill $s"
 done
 readlink -f ~/.claude/workflows/infra-review.js >/dev/null 2>&1 && echo "ok  workflow infra-review" || echo "FAIL workflow infra-review"
@@ -324,7 +332,7 @@ All `ok`? You're ready for Stage 1. Any `FAIL` points at the section to fix.
 
 ---
 
-## 2. Overview: 7 steps + 7 gates
+## 2. Overview: 8 steps + 8 gates
 
 | #   | Command                       | You receive                                             | Gate   | You decide                         | Next command                                    |
 | --- | ----------------------------- | ------------------------------------------------------- | ------ | ---------------------------------- | ----------------------------------------------- |
@@ -332,6 +340,7 @@ All `ok`? You're ready for Stage 1. Any `FAIL` points at the section to fix.
 | 2   | `/init-project`               | `CLAUDE.md`, `.mcp.json`, `.claude/`                    | **G2** | Detection right? fill `.mcp.json`? | `/add-dir` lib → `/iac-implement`               |
 | 3   | `/iac-implement <spec> <env>` *(Terraform-only — skip if no `.tf`)* | Terraform code + `terraform plan`   | **G3** | Plan OK?                           | `terraform apply tfplan` **or** `/infra-review` |
 | 3b  | `/ansible-implement <src> <dir>` *(optional — only if the stack has hosts)* | role/playbook + `--check --diff`      | **G3b** | Mapping + diff OK?                | **you** run the playbook twice (2nd = `changed=0`) → `/infra-review` |
+| 3c  | `/app-cicd [--target …] [--infra <env>]` *(in each server/client repo, after apply)* | tool evaluation (`docs/cicd-decisions.md`) + App CI + one CD workflow, verified + the Terraform/GitHub wiring as commands | **G3c** | Tools right for this repo? Verify + first-run baseline OK? | **you** set up the GitHub Environments, commit on a branch, open the PR; merging deploys |
 | 4   | `/infra-review <env>`         | merged report → `docs/reviews/<env>-<date>.md` (stack-aware roster) | **G4** | go / fix / no-go                   | fix chosen items → apply → `/infra-document`    |
 | 5   | `/infra-document <env>`       | `docs/infrastructure.md` + `infra.drawio` (one, or split into `infra-<slug>.drawio` views) + auto-exported PNG(s) + `README.md` | **G5** | doc accurate? diagram(s) correct + readable? | review doc + PNG(s), commit                     |
 | 6   | `/secret-scan`                | scan result + guardrail (hook + CI)                     | **G6** | clean? real leak to rotate?        | `git push` (hook + CI re-scan)                  |
@@ -688,8 +697,8 @@ directory per convention, and stop at `terraform plan` for you to review.
    terraform plan -out=tfplan
    ```
 6. **Installs the CI security gate** — `.github/workflows/iac-scan.yml` (idempotent, drift-aware).
-   It re-runs fmt/validate/tflint/Checkov/Trivy on **every PR** touching `.tf` (defense-in-depth:
-   local gate + server-side gate).
+   It re-runs fmt/validate/tflint/Checkov/Trivy on **every PR** and every push to `main`
+   (defense-in-depth: local gate + server-side gate).
    - Mark its check **Required** in branch protection. The template ships with **no `paths:` filter**
      on purpose: a path-filtered workflow reports *no* status when skipped, GitHub cannot tell that
      apart from "not started", and a required check that can be skipped blocks any PR outside those
@@ -700,8 +709,6 @@ directory per convention, and stop at `terraform plan` for you to review.
    - On a **private repo without GitHub Code Security**, the two SARIF uploads skip by design and
      Checkov's findings are read from the **run summary** instead of the Security tab. See
      [`templates/iac-scan/README.md`](templates/iac-scan/README.md).
-   - The **first push to an empty repo does not trigger it** (no parent commit ⇒ no diff ⇒ the path
-     filter matches nothing). Push a follow-up commit touching a `.tf`, or open a PR.
 
 > 🛠️ **Run any scan by hand?** All the CLI commands (IaC + secrets, binary + Docker, tuning) are in
 > [`security-scans-cli.md`](security-scans-cli.md).
@@ -718,11 +725,26 @@ Your job:
   ```bash
   terraform apply tfplan
   ```
+- [ ] **Production, or an environment others depend on:** apply only from merged `main` — merge the
+  PR first (the `iac-scan` check ran on it), then from a clean tree at `origin/main`:
+  ```bash
+  git fetch origin && test -z "$(git status --porcelain)" && \
+    test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" && \
+    terraform plan -out=tfplan && terraform apply tfplan
+  ```
+  A lab may be applied before its push. Why the infra repo has no CD, and when to add plan-on-PR and
+  drift detection: [`devops-workflow.md` → Step 3](devops-workflow.md#step-3--implement-iac-iac-implement-docsspecsnamespecmd-env-dir).
   Or review thoroughly before applying → go to **Step 4** (`/infra-review`) first.
 
 > **Recommended order:** for important infrastructure, run `/infra-review` **before** `apply`
 > (review on code/plan). For simple dev, you may `apply` then `/infra-review` to also check live
 > resources.
+
+> **After `apply` — the application repos.** Nothing calls `/app-cicd` for you. The G3 report ends
+> with one line pair per repo in spec §8.2 — `cd <app-repo> && claude`, then
+> `/app-cicd --infra <env-dir>` — and you run them in each app repo's **own** session, whenever you
+> like: Stage 3c needs only the applied infra, not G4–G6. This infra session carries on with Step 4.
+> Walk-through: [3c.0](#3c0-how-stage-3c-fits--the-walk-through).
 
 ### 5. After G3 — apply → verify → teardown
 
@@ -826,6 +848,176 @@ idempotency, so it can never surface the defect you are testing for.
 
 **→ Then `/infra-review`** — G4 is the review gate for both stacks; it detects the Ansible tree and
 fans out `ansible-reviewer` alongside the security auditor.
+
+---
+
+## Step 3c — `/app-cicd` (Gate G3c — each application repo)
+
+**Goal:** the server and client repos get the pipeline that tests, scans and ships them onto the
+infrastructure Stage 3 created. Everything before this step builds and gates *infrastructure*
+(`iac-scan.yml`, `ansible-scan.yml`, `secret-scan.yml`); this is where the *application* gets its
+CI/CD.
+
+> **Runs in the app repo, not the infra repo** — one session per repo (`cd <server-repo> && claude`).
+> It needs the infra applied first, because the deploy targets (ECR repository, OIDC role, ECS
+> service / EKS and its GitOps controller if it has one / S3 + CloudFront) must exist. App CI alone (no
+> deploy) can be installed earlier with `/app-cicd --ci-only`.
+
+### 3c.0 How Stage 3c fits — the walk-through
+
+Nothing calls `/app-cicd` for you. Every stage is a slash command the human types (the pipeline skills
+are `disable-model-invocation`), and this one changes files in **another repo** than the infra session
+is working in. Two things connect the two sides:
+
+- **Spec §8.2** (infra repo, G1) lists the app repos, their target and branch → environment map. From
+  it, `/iac-implement` (G3) creates each repo's **deploy role per environment** — narrowed from the
+  first apply — and the `app_deploy_contract` output.
+- **`--infra <env-dir>`** (app repo, G3c) points `/app-cicd` at that Terraform environment, so it reads
+  the real output names and prints commands that use them.
+
+Example — an infra repo `shop-infra`, a server `org/api` (ECS) and a static client `org/web`:
+
+```text
+shop-infra (one session)                     api (its own session)          web (its own session)
+─────────────────────────                    ─────────────────────          ─────────────────────
+/spec-architect  → §8.2: org/api ecs,
+                    org/web static, branch→env,
+                    GitHub plan                    ·                              ·
+/init-project
+/iac-implement   → ECR, ECS, CodeDeploy, S3+CF,
+                    deploy role per repo per env,
+                    output app_deploy_contract
+[you] terraform apply tfplan ─────────────► /app-cicd --infra …/dev    /app-cicd --infra …/dev
+/infra-review    (G4)                        [you] gh setup, PR, merge  [you] gh setup, PR, merge
+/infra-document  (G5)                          = first deploy to develop  = first deploy to develop
+/secret-scan     (G6) → git push             tag v1.0.0 → production     tag v1.0.0 → production
+```
+
+The G3 report of `/iac-implement` ends with the exact `cd <app-repo> && claude` + `/app-cicd --infra
+<env-dir>` lines for every §8.2 repo. `/app-cicd` needs only the **applied** infra — it does not wait
+for G4–G6 of the infra repo, and the two sides then proceed independently. Before the infra exists,
+`/app-cicd --ci-only` installs App CI alone; run it again without the flag after apply.
+
+Step by step, for each app repo:
+
+1. `cd ~/Documents/Devops/api && claude`, then `/app-cicd --infra ~/Documents/Devops/shop-infra/environments/dev`.
+2. Claude detects the repo (Dockerfile → server → ECS; no Dockerfile + `npm run build` → static),
+   evaluates the tools, writes the workflows, `deploy/` files and `docs/cicd-decisions.md`, runs
+   `verify.sh`, prints the GitHub commands — and stops at **G3c**.
+3. **You** run the printed commands (3c.4): environments, variables from `app_deploy_contract`,
+   `AWS_ACCOUNT_ID` / `APP_SECRETS_ARN`, the tag and branch rulesets; populate the app secret's values
+   in Secrets Manager; fill every `TODO(app-cicd)` (CODEOWNERS owner, unknown config values).
+4. `/secret-scan --setup` for the local pre-push hook, then branch → commit → PR. App CI runs on it;
+   mark its checks Required once they have run.
+5. Merge to `develop` — that merge **is** the first deploy to the develop environment.
+6. Production: tag a commit of `main` that passed CI (`git tag v1.0.0 && git push origin v1.0.0`).
+
+### 3c.1 Run it
+
+```bash
+cd ~/Documents/Devops/<server-repo> && claude
+/app-cicd --infra ~/Documents/Devops/<project>/environments/dev-care-hub
+#   --target ecs|gitops|static   only to override the detection
+#   --ci-only                     App CI only — the infra is not applied yet
+```
+
+`--infra` points at the Terraform environment the app deploys to; the skill reads its output
+**names** (never `terraform output` — that needs state and `-json` prints sensitive values) so the
+commands it prepares use the real output names.
+
+### 3c.2 What Claude does
+
+1. **Preflight** — `preflight.sh` reports what the repo is (Dockerfile? lockfiles? framework?
+   branches? existing workflows?), and Claude reads the build scripts and existing CI.
+2. **Decide** — repo kind (server / static client), target **by platform** (**ecs** for a container on
+   ECS — the module library's `ecs` service uses CodeDeploy blue/green; **gitops** only for a cluster
+   that already runs Argo CD **or** Flux; **static** for an SPA; anything else — Kubernetes with no
+   controller, Lambda, on-prem — is proposed with its trade-off and decided by you), branch →
+   environment map, the repo's own build/test commands. Each with its reason; it asks only for what
+   the repo cannot say.
+3. **Evaluate the tools for this repo** — the kit's defaults are a snapshot evaluated on a date, not a
+   bundle. For each capability (SAST, dependency scan, image scan, workflow audit, updates, deploy):
+   does it fit the repo's languages/lockfiles, does the org already run something for this job
+   (SonarQube, CodeQL, Snyk, Renovate…), is the pinned release current and free of advisories that
+   hit it (`tool-currency.py` — also checks each SHA really is the tag its comment claims), licence
+   and data handling, and a usable first-run signal. Result → `docs/cicd-decisions.md` in the app
+   repo, with a re-evaluation date.
+4. **Install and fit** from [`templates/app-cicd/`](templates/app-cicd/README.md). The jobs below are
+   the contract; the tool behind each one is whatever step 3 chose (the kit's defaults and their
+   evaluation date: [*Tool choices*](templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch)):
+
+   | Workflow | Jobs |
+   |---|---|
+   | `app-ci.yml` (every PR) | build/test · SAST (only *new* findings block a PR) · SCA: SBOM → vulnerability match (fixable HIGH+) · container: Dockerfile lint → build → image scan → non-root check (server) · workflow lint + security audit |
+   | `app-cd-ecs.yml` / `app-cd-gitops.yml` | setup (branch/tag → env; production: merged + CI green) → release: reuse-or-build → **image scan before push** → ECR by digest → SBOM → *(ECS: migration as a one-off task, optional)* → deploy → *(smoke check, team notification — optional)* |
+   | `app-cd-static.yml` | setup → **build** (no AWS credentials; secret scan + source-map check of the output) → **deploy** (S3 + CloudFront, smoke test, lagged prune) |
+   | `secret-scan.yml` | the Stage 6 Betterleaks file, byte-identical |
+
+5. **Verify** — `verify.sh --baseline`: actionlint, zizmor and hadolint must pass (the same checks
+   CI runs, from the binary or the same pinned image); the baseline runs Semgrep/Grype/Trivy once so
+   you know whether the **first** CI run will be red, and why.
+6. **Prepare the wiring** — the Terraform contract (OIDC role narrowed to
+   `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR) and the `gh`
+   commands for environments, variables, secrets, tag ruleset and required checks. **Printed, not
+   run.**
+
+### 3c.3 Gate G3c — you decide
+
+Read the decisions, `docs/cicd-decisions.md` and the baseline. When `/app-cicd` reports something the
+infra does not have yet (a repo missing from §8.2, no deploy role for an environment, no
+`app_deploy_contract` entry), the fix is in the **infra repo**, not here: add the §8.2 row →
+`/iac-implement` → G3 plan/apply → `/infra-review --note "<what changed>"` (G4 on the delta) → back
+to this repo for 3c.4. Capturing the app repos at G1 is what keeps that loop rare. Then **you**:
+create the GitHub Environments with the prepared commands, commit on a branch, open the
+PR (App CI runs on it), mark the checks Required, and merge — the merge is the first deploy to
+`develop`. Production is a release tag (`v1.2.3`) on a commit that is on the release branch and
+passed App CI and the secret scan — the CD `setup` job checks both, on every GitHub plan. Required
+reviewers come on top only where the plan has them: on a **private** repo that is Enterprise Cloud
+(Pro/Team have environments and rulesets but no reviewers; Free has no environments at all). Know
+which you have before you rely on an approval.
+
+**G3c is the review of the app pipeline.** `/infra-review` (G4) covers Terraform and Ansible only — it
+stops on an app repo. What G3c approves stays reviewed afterwards through `CODEOWNERS` (a second person
+on every change to a workflow, a `deploy/` file or an ignore file) and, recommended for every app repo,
+`/claude-review-setup` — the PR review kit, whose GitHub Actions profile reads workflow changes.
+
+### 3c.4 The GitHub hand-off — who runs what
+
+The values come from Terraform state; the settings need GitHub admin on the app repo. Often two
+people, so the printed commands split cleanly:
+
+```bash
+# infra side (state access): non-sensitive, safe to hand over
+terraform -chdir=<infra>/environments/<env> output -json app_deploy_contract \
+  | jq -r --arg r org/api '.[$r] | to_entries[] | select(.value != "") | "\(.key)=\(.value)"' > contract-<env>.env
+# repo-admin side
+gh variable set --repo org/api --env <env> --env-file contract-<env>.env
+gh secret   set AWS_ACCOUNT_ID --repo org/api --env <env>      # prompts; never echo it
+```
+
+Re-run both halves whenever the contract changes — a renamed output, a new environment, a lab torn
+down and applied again. They overwrite, so repeating them is always safe. Full list: the kit README
+→ *GitHub setup*.
+
+### 3c.5 Afterwards — when to run `/app-cicd` again
+
+| Moment | Run |
+|---|---|
+| A new environment for an existing app | infra: a §8.2 row + G3 apply; app: the 3c.4 commands for it — no re-run |
+| The platform changed (ECS → Kubernetes, a GitOps controller added) | `/app-cicd --infra <env-dir> --target …` |
+| The revisit date in `docs/cicd-decisions.md`, or an advisory on a pinned tool | `/app-cicd --upgrade` — never downgrades a pin the repo's Dependabot already moved |
+| The guideline repo's **Kit currency** run is red (weekly, [`kit-currency.yml`](../.github/workflows/kit-currency.yml)) | fix the pin in `knowledge/templates/…` first, then `/app-cicd --upgrade` in each repo installed from it |
+
+The decisions file names an **owner** for that date. Two things remind: in each app repo, Dependabot
+moves the pins (with a cooldown); for the kit itself, *Kit currency* fails on a pin at risk, and the
+person who last edited its `cron:` line gets the notification.
+
+> **A reference pipeline is a shape, not a shopping list.** "SonarQube → Gitleaks → Syft/Grype →
+> build/push → Trivy → Argo CD" is one valid shape; each step still goes through the evaluation:
+> SonarQube only where a server exists, secrets via the Betterleaks gate the pipeline already has, the
+> image scan **before** the push so a failing image never reaches ECR, and the deploy step whatever
+> the platform actually runs — Argo CD is one GitOps controller among others, and GitOps one deploy
+> style among others. Criteria and alternatives: [`templates/app-cicd/README.md`](templates/app-cicd/README.md).
 
 ---
 
@@ -1129,7 +1321,7 @@ Claude **STOPS**. Your job:
 
 Writes `.gitleaks.toml`, a tracked `.githooks/pre-push` (via `git config core.hooksPath .githooks`),
 and `.github/workflows/secret-scan.yml`. Install the scanner once — **Betterleaks** preferred
-(`brew install betterleaks`, or `docker pull ghcr.io/betterleaks/betterleaks:latest`), **Gitleaks**
+(`brew install betterleaks`, or `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1`), **Gitleaks**
 as the easy single-binary fallback on plain Linux. Prefer to set it up by hand? Copy from
 [`templates/secret-scan/`](templates/secret-scan/README.md).
 
@@ -1146,14 +1338,16 @@ each time. There are four ways to run it (the first two need no AI, no typing):
    betterleaks git . --redact --config .gitleaks.toml      # or: gitleaks detect --no-banner --redact --config .gitleaks.toml
    # Docker-only install (no binary on PATH):
    docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-     ghcr.io/betterleaks/betterleaks:latest git . --redact --config .gitleaks.toml
+     ghcr.io/betterleaks/betterleaks:v1.10.1 git . --redact --config .gitleaks.toml
    ```
    `git .` scans committed history; swap for `dir .` to also catch **uncommitted** files (useful in a
    mostly-unstaged repo). Exit 0 = clean; non-zero = potential secret(s), value redacted.
    ⚠️ On a repo with **no commits yet** (fresh lab, pre-first-commit), `git .` scans **0 bytes** and
    passes vacuously — run the `dir .` working-tree pass for the real verdict before that first commit.
-3. **Automatic in CI (no AI)** — `.github/workflows/secret-scan.yml` re-scans full history on every
-   push/PR (server-side backstop, independent of your machine).
+3. **Automatic in CI (no AI)** — `.github/workflows/secret-scan.yml` scans the full history of the
+   commit under test on every push/PR, flags any committed credential *file* (`.vault_pass`,
+   `backend-<env>.hcl`, a saved `tfplan`…), and scans every branch weekly (server-side backstop,
+   independent of your machine).
 4. **Via the skill (AI-assisted)** — `/secret-scan`. Use this when you want Claude to run the scan
    **and** triage the result: classify false positives, walk the remediation order
    (remove → **rotate** → `.gitleaksignore`), or fix the code. For a plain clean/not-clean verdict,
@@ -1189,7 +1383,8 @@ The pipeline focuses on _building_. After `apply`, other skills/agents support o
 | Set up monitoring/dashboard/alerts                 | skill `monitoring-expert`                          |
 | Define SLO/error budget                            | skill `sre-engineer`                               |
 | Optimize DB queries                                | skill `postgres-pro`, `database-optimizer`         |
-| CI/CD deploy (GitHub Actions OIDC, ECS blue-green) | skill `devops-engineer`                            |
+| App repo CI/CD (server/client: scan, build, deploy) | **`/app-cicd`** (Stage 3c), in that repo          |
+| Custom CI/CD beyond the kit (other platforms, release automation) | skill `devops-engineer`                |
 | Resilience testing                                 | skill `chaos-engineer`                             |
 
 > Tip: you can schedule `/infra-review` periodically via `/schedule` (e.g. weekly for prod) to catch
@@ -1206,7 +1401,7 @@ GUIDE=~/Documents/Devops/claude-code-guideline   # set to YOUR clone of the guid
 # install: terraform aws uv/uvx docker node python3 openssl drawio tflint checkov trivy betterleaks(or gitleaks)  (see §1.0)
 # Stage 3b only (skip for a Terraform-only stack): "$GUIDE"/.claude/skills/ansible-engineer/scripts/bootstrap-ansible.sh --dry-run
 mkdir -p ~/.claude/skills ~/.claude/workflows ~/.claude/agents
-for s in init-project spec-architect iac-implement ansible-implement infra-review infra-document secret-scan claude-review-setup offload; do
+for s in init-project spec-architect iac-implement ansible-implement app-cicd infra-review infra-document secret-scan claude-review-setup offload; do
   ln -sfn "$GUIDE/.claude/skills/$s" ~/.claude/skills/$s
 done
 for wf in "$GUIDE"/.claude/workflows/*.js; do
@@ -1234,6 +1429,10 @@ bash scripts/e2e-test.sh                                   # functional verify (
 /ansible-implement docs/runbooks/<name>.md ansible/        # G3b: role + --check --diff
 cd ansible && ansible-playbook site.yml --limit <host> --diff   # YOU run it...
 cd ansible && ansible-playbook site.yml --limit <host> --diff   # ...twice; 2nd must be changed=0
+# --- G3c: in EACH server/client repo, after apply (its own session) ---
+cd ~/Documents/Devops/<server-repo> && claude
+/app-cicd --infra ~/Documents/Devops/care-hub/environments/dev-care-hub   # G3c: App CI + CD, verified
+#   → YOU: gh environments/vars/secrets (printed commands), branch, PR, required checks, merge = deploy
 /infra-review environments/dev-care-hub                    # G4: parallel review (add --deep = loop-until-dry)
 #   add --live to also check the DEPLOYED stack read-only (drift + live posture; read-only profile → no prompts)
 #   add --offload (G4 and G5 only) to run the stage on another account's token instead of this session's
@@ -1273,6 +1472,22 @@ cd ansible && ansible-playbook site.yml --limit <host> --diff   # ...twice; 2nd 
       by line, against **one** host
 - [ ] secrets vaulted or coming from Secrets Manager/SSM; `.example` twins committed, filled files
       gitignored · [ ] **you** ran the playbook twice and the second run reported `changed=0`
+
+**G3c (after /app-cicd — in each server/client repo)**
+
+- [ ] repo kind, target and branch → environment map are right — the deploy path matches the
+      platform (no controller or server introduced by the pipeline) · [ ] `docs/cicd-decisions.md`
+      read: every capability has a tool chosen *for this repo* with its reason; `tool-currency.py`
+      flags (stale release, advisory on the pinned version, SHA ≠ tag) each resolved
+- [ ] build/test steps are the repo's own, no `TODO(app-cicd)` left unexplained · [ ] `verify.sh` PASS (actionlint, zizmor,
+      hadolint) — exit 2 is a FAIL, not a skip
+- [ ] baseline read: first CI run green, or the red cause understood (base image bump / lockfile
+      upgrade / accepted with expiry) · [ ] infra has the OIDC role per environment narrowed to
+      `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR
+- [ ] GitHub: environments + deployment-branch policies, `v*` tag ruleset, production Required
+      reviewers where the plan has them (`gh api repos/<repo>/environments/production --jq
+      '[.protection_rules[].type]'` — empty = no approval gate), required checks set after the first
+      PR run · [ ] first merge deployed to `develop`
 
 **G4 (after /infra-review)**
 
@@ -1348,14 +1563,34 @@ isn't the lab repo, everything runs via absolute paths. You still explicitly aut
 teardown, and any `git push` up front — those never happen implicitly.
 
 **Q: Do I need a new session between steps?**
-A: Only twice — Stage 1 → 2 (the new project folder needs its own `claude`), and the restart after
-Stage 2 (to load `.claude/`). **Stages 3 → 4 → 5 → 6 run in one session**; staying in it lets the
+A: In the infra repo, only twice — Stage 1 → 2 (the new project folder needs its own `claude`), and
+the restart after Stage 2 (to load `.claude/`). Stage 3c is the exception: it runs in each app repo,
+its own session per repo. **Stages 3 → 4 → 5 → 6 run in one session**; staying in it lets the
 `/infra-review` results flow into `/infra-document`. The G4 report is also saved to
 `docs/reviews/`, so a fresh session still works. If context gets long, `/compact` (not a new session).
 
 **Q: Does the pipeline auto-deploy?**
-A: No. It stops at `terraform plan` (G3). You run `apply`. CI/CD deployment is the job of
-`devops-engineer` (GitHub Actions OIDC) — kept separate so you stay in control.
+A: Infrastructure: no — it stops at `terraform plan` (G3) and you run `apply`. Applications: the
+pipeline *installs* deployment (`/app-cicd`, G3c) but never triggers it. App CD runs when **you**
+merge to `develop`/`staging` or push a release tag. Production deploys only a tagged commit that is
+on the release branch and passed App CI and the secret scan, and also waits for Required reviewers
+where the GitHub plan provides them. The merge and the tag are the human gates.
+
+**Q: Is the CI/CD here only for infrastructure?**
+A: Stages 3, 3b and 6 install infrastructure gates (`iac-scan.yml`, `ansible-scan.yml`,
+`secret-scan.yml`). The application repos — server and client — get theirs from Stage 3c
+(`/app-cicd`): it first evaluates which tools fit that repo (the kit's defaults:
+[*Tool choices*](templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch)), then installs App CI on every PR and one CD workflow matched to
+the platform (ECS, a GitOps repo for a cluster's existing Argo CD/Flux, or S3 + CloudFront). Run it
+in each app repo; afterwards only at the moments in [3c.5](#3c5-afterwards--when-to-run-app-cicd-again).
+
+**Q: Once `/iac-implement` has built the infra, is `/app-cicd` called automatically?**
+A: No. Every stage is a command you type, and `/app-cicd` changes a *different* repo. After you
+`terraform apply tfplan`, the G3 report lists each app repo from spec §8.2 with the exact lines to run:
+`cd <app-repo> && claude`, then `/app-cicd --infra <infra>/environments/<env>`. `--infra` is what
+connects the two sides: `/app-cicd` reads the real outputs (`app_deploy_contract`) and prints the
+GitHub commands with them. The infra session goes on to G4–G6 independently. Full flow:
+[3c.0](#3c0-how-stage-3c-fits--the-walk-through).
 
 **Q: What if the project isn't Terraform/AWS?**
 A: `/spec-architect` and `/init-project` work for any stack (init detects it). For **configuration

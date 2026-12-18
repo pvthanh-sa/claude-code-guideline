@@ -1,4 +1,4 @@
-# DevOps Workflow — Spec → Init → IaC → Configure → Review
+# DevOps Workflow — Spec → Init → IaC → Configure → Deliver → Review
 
 A **human-in-the-loop** pipeline for the Solution Architect / SRE / Security Engineer roles,
 built on Claude Code Core. It chains the existing skills, agents, and rules into one
@@ -39,6 +39,11 @@ end-to-end flow **with an approval gate at every stage transition** — Claude n
    │   /ansible-implement│  runbook/bash → idempotent role → yamllint/syntax/ansible-lint → --check --diff
    └───┬────────────────┘
        │
+       │    ┌────────────────────┐   ── G3c ─►  you approve the workflows + verify; YOU wire GitHub and merge
+       ├───►│ 3c. DELIVER        │   in EACH server/client repo, once the infra it deploys to exists
+       │    │   /app-cicd        │   evaluate tools for THIS repo → App CI (build/test · SAST · SCA · image scan · workflow audit)
+       │    └────────────────────┘   + CD by platform: ECS | GitOps (the cluster's Argo CD/Flux) | S3+CloudFront
+       │
    ┌───▼────────────────┐   ── G4 ──►  you approve the report → go / fix / no-go
    │ 4. REVIEW         │
    │   /infra-review    │   PARALLEL Workflow, stack-aware: security + infra + cost (TF)
@@ -59,7 +64,8 @@ end-to-end flow **with an approval gate at every stage transition** — Claude n
 > **Sessions:** Stage 1 runs in a throwaway session (`claude --mcp-config …`); Stage 2 needs its own
 > session in the new project dir, then a **restart** to load `.claude/`. **Stages 3 → 3b → 4 → 5 → 6
 > all run in that one project session** — no restart between them (and the in-session context carries
-> the review results into the doc). Use `/compact`, not a new session, if it gets long.
+> the review results into the doc). Use `/compact`, not a new session, if it gets long. Stage 3c is
+> the exception: it runs in each **application** repo, so each app repo gets its own session.
 
 ---
 
@@ -71,6 +77,7 @@ end-to-end flow **with an approval gate at every stage transition** — Claude n
 | **G2** | `/init-project`   | `CLAUDE.md` (tracked) + `.claude/` & `.mcp.json` (**gitignored** — public-repo safe)      | Stack detected correctly? CLAUDE.md correct? Fill `.mcp.json` placeholders | **branch on the detected stack:** Terraform → `/add-dir` custom-infra → `/iac-implement <spec>`; **Ansible-only → `/ansible-implement <spec> ansible/`** (skip G3) |
 | **G3** *(Terraform-only; an Ansible-only project goes straight from G2 to G3b)* | `/iac-implement`  | `terraform plan` output (NO apply)                                         | Plan correct? Resources sensible? Right modules reused?                    | you run `terraform apply tfplan` OR `/infra-review <env>`; after apply: scripted functional verify + (labs) same-day teardown |
 | **G3b** | `/ansible-implement` *(optional)* | role/playbook code + the step→module map + a reviewed `--check --diff` | Does the mapping hold? Is the diff what you expect? Which steps stayed manual? | **you** run `ansible-playbook … --limit <host> --diff` twice (second must be `changed=0`), paste both back |
+| **G3c** | `/app-cicd` *(each app repo)* | `docs/cicd-decisions.md` (each tool evaluated for this repo) + `app-ci.yml` + one `app-cd-*.yml` + configs, `verify.sh` PASS, a first-run baseline, and the Terraform/GitHub wiring as commands | Tools right for this repo? Target matches the platform? First CI run green or understood? | **you** create the GitHub Environments/vars/secrets, commit on a branch, open the PR, set required checks; merging deploys |
 | **G4** | `/infra-review`   | one merged report (severity + savings + go/no-go), saved to `docs/reviews/<env>-<date>.md`; stack-aware roster; add `--live` (Terraform/AWS only) after deploy for a read-only drift + live-posture check | Which items to fix? Go or no-go?                                           | ask Claude to fix specific items, then `/infra-document`  |
 | **G5** | `/infra-document` | `docs/infrastructure.md` + `docs/diagrams/infra.drawio` (validator-gated) + auto-exported `infra.png` + `README.md` | Doc accurate? Diagram correct? README clear?                              | review doc + PNG, commit (fallback: export PNG + delete Mermaid) |
 | **G6** | `/secret-scan`    | scan result + installed guardrail (Betterleaks/Gitleaks)                   | Clean? any real leak to rotate?                                            | `git push` (pre-push hook + CI re-scan as backstop)       |
@@ -92,6 +99,7 @@ end-to-end flow **with an approval gate at every stage transition** — Claude n
 | 2. Init     | `init-project`                        | (copies `infra-reviewer`, `cost-optimizer`, `security-auditor`)                        | `aws-api`, `terraform`, `well-architected`, …                     | all copied rules                                      |
 | 3. IaC      | `iac-implement`, `terraform-engineer` | `infra-reviewer` (quick check while writing)                                           | `terraform`, `iac`, `aws-api`                                     | `terraform.md`, `security.md`, `docker.md`, `cicd.md` |
 | 3b. Configure | `ansible-implement`, `ansible-engineer` | —                                                                                    | **none** (the catalog's `ansible` server is Red Hat AAP — not this stack) | `ansible.md`, `security.md`, `cicd.md`      |
+| 3c. Deliver | `app-cicd`, `devops-engineer`         | —                                                                                      | **none** (reads Terraform output *names*; never calls AWS/GitHub) | `cicd.md`, `docker.md`, `security.md`                 |
 | 4. Review   | `infra-review` (writes `docs/reviews/`) | **Workflow `infra-review`**, roster by stack → `security-auditor` + `infra-reviewer` + `cost-optimizer` (TF) and/or `ansible-reviewer` | `aws-api`, `cloudwatch`, `iam`, `aws-pricing`, `well-architected` | `security.md`, `terraform.md`, `ansible.md`  |
 | 5. Document | `infra-document`                      | —                                                                                      | (optional `aws-api` for live outputs)                             | —                                                     |
 | 6. Secret scan | `secret-scan`                      | external tool: **Betterleaks** (fallback Gitleaks)                                     | —                                                                 | `security.md`, `cicd.md` |
@@ -143,6 +151,25 @@ Two misconfig scanners (Checkov + Trivy) catch different issues; the same checks
 every PR (defense-in-depth).
 **→ Stop at G3** with the `plan` output. You run `terraform apply tfplan` once approved.
 
+**Why the infra repo has no CD, and the rule that takes its place.** Application repos deploy on
+merge (Stage 3c); the infra repo deliberately does not. A Terraform apply is the step that can delete
+data, and what a human approves at G3 is the plan. An apply pipeline would also need a CI-held role
+able to change everything in the account — the most valuable credential there is. What CD would
+guarantee — what is live is what was reviewed and scanned — comes from one rule instead:
+
+- **Production, and any environment someone else depends on: apply only from merged `main`.** Clean
+  tree, `HEAD` equal to `origin/main`, a fresh `plan -out=tfplan` from that commit, then
+  `apply tfplan`. The iac-scan gate and a reviewer have then seen exactly what goes live. The G3
+  report prints the one-line check.
+- **A lab or personal dev environment may be applied before the push.** The local G3 gate blocks
+  (tools installed or FAIL, tflint errors and Trivy HIGH/CRITICAL stop it), and the change goes
+  through a PR before that environment is applied again.
+- **Not added yet, and when to add it:** a CI `plan` on every PR with a read-only role, and a nightly
+  `plan -detailed-exitcode` for drift. Both need read access to state, which holds secrets, so the
+  role needs the state's KMS key and the plan output must stay out of PR logs. They pay off once more
+  than one or two people apply to production, or production changes weekly. Until then, run
+  `terraform plan` before every change: exit code 2 on a tree you did not change is drift.
+
 **After apply — verify, then plan the teardown** (guide Step 3 §5): script the functional
 validation (poll with timeouts — CloudTrail→EventBridge and stream-mapping activation are
 eventually consistent; include negative tests + self-cleanup), run Access Analyzer on the
@@ -170,6 +197,53 @@ configures. A request for cloud resources goes back to `/iac-implement`.
 **→ Stop at G3b** with the diff. **You** run the playbook — twice, because idempotency is only
 proven by a second *real* run reporting `changed=0`. `--check` cannot prove it: check mode skips
 `command`/`shell`, which is exactly the task class that breaks idempotency.
+
+### Step 3c — Deliver the applications: `/app-cicd [--target ecs|gitops|static] [--infra <env-dir>] [--ci-only]`
+
+Stages 3, 3b and 6 gate **infrastructure** (`iac-scan.yml`, `ansible-scan.yml`, `secret-scan.yml`).
+This step gives each **application** repo — server and client — its own CI/CD, and runs inside that
+repo (its own session), after the infra it deploys to is applied.
+
+**Nothing calls it for you.** After `terraform apply`, open each app repo in its own session and type
+it — the G3 report of `/iac-implement` prints the exact lines for every app repo in spec §8.2:
+
+```bash
+cd ~/Documents/Devops/<api-repo> && claude      # then: /app-cicd --infra <infra-repo>/environments/<env>
+cd ~/Documents/Devops/<web-repo> && claude      # then: /app-cicd --infra <infra-repo>/environments/<env>
+```
+
+It needs only the applied infra — not G4–G6 of the infra repo; from here the two sides proceed
+independently. Before the infra exists, `--ci-only` installs App CI alone. The walk-through (who runs
+what, the GitHub hand-off, when to run it again): [`pipeline-usage-guide.md` → Step 3c](pipeline-usage-guide.md#step-3c--app-cicd-gate-g3c--each-application-repo).
+
+The skill detects the repo (container server or static client) and the platform it deploys to.
+**Before installing anything it evaluates the tools for this repo** — fit with its languages and
+lockfiles, what the org already runs for the same job, latest release and advisories against each
+pinned version (`tool-currency.py`), licence/data handling, first-run signal — and records the result
+in the app repo's `docs/cicd-decisions.md`. The kit's defaults — one tool per job, listed with the
+date they were evaluated in [`templates/app-cicd/README.md` → *Tool choices*](templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch),
+the only place that list is kept — are a starting point, not a bundle. The
+deploy path follows the platform: ECS (CodeDeploy blue/green in the module library), a GitOps repo for
+a cluster that **already** runs Argo CD or Flux, S3 + CloudFront for an SPA — anything else is
+proposed and decided at the gate, never forced into a template. Whatever the tools, the invariants
+hold: required checks on every PR, scan before push, deploy by digest, build and deploy behind the
+GitHub Environment (one job for a container; a credential-free build job for a static site), OIDC per
+environment, production only from a merged, green release tag — checked in the pipeline, because
+Required reviewers depend on the GitHub plan — and SHA/digest pins kept current by Dependabot.
+
+The deploy roles themselves belong to the infra repo. When the spec lists the app repos (§8.2),
+`/iac-implement` creates them at G3 — the module accepts only exact claims and attaches no
+permissions of its own, so they are narrow from the first apply; otherwise `/app-cicd` prints them as
+the missing contract.
+
+It verifies with the tools CI runs (`verify.sh`: actionlint, zizmor, hadolint; `--baseline` predicts
+the first CI run), and prints — never runs — the Terraform contract (OIDC role per environment
+narrowed to `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR) and the
+`gh` commands for environments, variables, secrets, tag ruleset and required checks.
+**→ Stop at G3c.** You wire GitHub, commit, open the PR, and merge — the merge is the first deploy.
+G3c is the review of the app pipeline (`/infra-review` covers Terraform and Ansible only); after it,
+`CODEOWNERS` puts a second person on every workflow, `deploy/` and ignore-file change, and
+`/claude-review-setup` is recommended in every app repo.
 
 ### Step 4 — Review before/after deploy: `/infra-review <env-dir>`
 
@@ -203,7 +277,7 @@ The last gate before code reaches GitHub. Scanning is done by a **tool** — **B
 (fallback **Gitleaks**), both reading `.gitleaks.toml`. `--setup` installs the guardrail (config +
 a pre-push hook + a `secret-scan.yml` CI workflow); `--scan` (default) runs a scan now.
 Enforced at two layers: the local pre-push hook blocks `git push` on a leak, and the CI workflow
-re-scans full history on push/PR. You can also install it by hand from
+scans the full history of each pushed commit or PR (plus every branch weekly). You can also install it by hand from
 [`templates/secret-scan/`](templates/secret-scan/README.md).
 After setup you don't have to call the skill each time — the pre-push hook scans automatically on
 `git push`, CI scans on push/PR, and you can run the tool manually (`betterleaks git . --redact
@@ -226,5 +300,6 @@ Spec/IaC steps.
 - [`setup-new-project.md`](setup-new-project.md) — install & symlink the pipeline skills
 - [`templates/infra-spec-template.md`](templates/infra-spec-template.md) — spec template (Stage 1)
 - [`templates/infra-document-template.md`](templates/infra-document-template.md) — infra doc template (Stage 5)
+- [`templates/app-cicd/`](templates/app-cicd/README.md) — App CI + CD workflows, tool choices, Terraform → GitHub contract (Stage 3c)
 - [`templates/secret-scan/`](templates/secret-scan/README.md) — secret-scan config + hook + CI workflow (Stage 6)
 - [`mcp-devops-setup.md`](mcp-devops-setup.md) · [`aws-iam-mcp-setup.md`](aws-iam-mcp-setup.md)

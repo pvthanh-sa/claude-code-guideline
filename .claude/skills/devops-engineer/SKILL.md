@@ -80,30 +80,43 @@ Load detailed guidance based on context:
 
 Provide: CI/CD pipeline config, Dockerfile, K8s/Terraform files, deployment verification, rollback procedure
 
+### Application repo CI/CD — start from the kit
+
+For a server or client repo, do not hand-write the pipeline: `/app-cicd` (Stage 3c) installs and fits
+`knowledge/templates/app-cicd/` — App CI (build/test, SAST, dependency scan, Dockerfile lint → image
+scan, workflow audit; the tool for each is chosen per repo, defaults in the kit README → *Tool choices*)
+and one CD workflow (ECS, GitOps via the cluster's existing Argo CD or Flux, or S3 + CloudFront). Use this skill
+to extend it or for what the kit does not cover.
+
 ### Minimal GitHub Actions Example
 
 ```yaml
 name: CI
 on:
-  push:
-    branches: [main]
+  pull_request:
+permissions: {}
 jobs:
-  build-test-push:
+  build-test-scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Build image
         run: docker build -t myapp:${{ github.sha }} .
       - name: Run tests
         run: docker run --rm myapp:${{ github.sha }} pytest
-      - name: Scan image
-        uses: aquasecurity/trivy-action@master
+      # Never a branch or a mutable tag for a scanner: in March 2026 76 of 77 trivy-action tags
+      # were rewritten to credential-stealing commits. A full commit SHA is the only safe pin.
+      - name: Scan image (gate BEFORE any push)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: myapp:${{ github.sha }}
-      - name: Push to registry
-        run: |
-          docker tag myapp:${{ github.sha }} ghcr.io/org/myapp:${{ github.sha }}
-          docker push ghcr.io/org/myapp:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
 ```
 
 ### Minimal Dockerfile Example
