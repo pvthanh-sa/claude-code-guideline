@@ -130,8 +130,9 @@ steps:
       --cache-from=type=local,src=/tmp/.buildx-cache \
       --cache-to=type=local,dest=/tmp/.buildx-cache-new,mode=max \
       --push --platform linux/amd64 \
-      -t "${ECR_REGISTRY}/${ECR_REPOSITORY}:${SHORT_SHA}" \
-      -t "${ECR_REGISTRY}/${ECR_REPOSITORY}:latest" .
+      -t "${ECR_REGISTRY}/${ECR_REPOSITORY}:${SHORT_SHA}" .
+    # No `latest`: an IMMUTABLE repository rejects its second push, and nothing should deploy it.
+    # The full scan-before-push + deploy-by-digest flow is knowledge/templates/app-cicd/app-cd-ecs.yml.
     # Output only tag (not full URI) to avoid secret masking
     echo "tag=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
 ```
@@ -242,7 +243,7 @@ When creating a new CI/CD workflow:
 - [ ] Tag push → production only
 - [ ] workflow_dispatch → non-prod only
 - [ ] Docker layer caching
-- [ ] Pin action versions (@v4)
+- [ ] Pin actions to a full commit SHA with a `# vX.Y.Z` comment (production-facing repos)
 - [ ] Step Summary for logging
 - [ ] Timeout on deploy wait steps
 - [ ] Environment-specific variables via setup job outputs

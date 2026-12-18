@@ -1,0 +1,12 @@
+# Grype — dependency vulnerability scan, read by app-ci.yml (dependencies job).
+# Copy to the repo root as .grype.yaml. The job passes it explicitly, so deleting it fails the job
+# loudly rather than silently dropping the accepted-risk list.
+#
+# The job blocks on HIGH/CRITICAL that HAVE a fix (severity-cutoff + only-fixed in the workflow).
+# Something that blocks and cannot be upgraded yet goes below — with a reason, who accepted it, and
+# a date to look again. An ignore with no revisit date is a finding nobody will ever see again.
+ignore: []
+#  - vulnerability: CVE-2026-00000
+#    package:
+#      name: example-lib
+#    # Not reachable: we never call example_parse(). Accepted by <owner> 2026-11-23, revisit 2027-02-23.

@@ -1,0 +1,21 @@
+# CODEOWNERS — who must review a change to how this repo is built, scanned and shipped.
+# Installed by /app-cicd as .github/CODEOWNERS (merged into an existing one). Kit: knowledge/templates/app-cicd/README.md
+#
+# A pull request that edits a workflow can change what runs with the production deploy role, and
+# one that edits an ignore file can switch a gate off. Both need a second person, not only CI.
+# It takes effect with the branch ruleset's "Require review from Code Owners" (README → GitHub setup);
+# on a private repo that needs the Pro, Team or Enterprise plan.
+#
+# The owner is a team or person only you know: replace every TODO(app-cicd) before committing. An
+# owner GitHub cannot resolve makes that line inert, and the file shows an error on GitHub.
+
+/.github/workflows/     TODO(app-cicd)-@org/platform-team
+/.github/dependabot.yml TODO(app-cicd)-@org/platform-team
+/.github/CODEOWNERS     TODO(app-cicd)-@org/platform-team
+/deploy/                TODO(app-cicd)-@org/platform-team
+/Dockerfile             TODO(app-cicd)-@org/platform-team
+/.hadolint.yaml         TODO(app-cicd)-@org/platform-team
+/.grype.yaml            TODO(app-cicd)-@org/platform-team
+/.gitleaks.toml         TODO(app-cicd)-@org/platform-team
+/.trivyignore           TODO(app-cicd)-@org/platform-team
+/.semgrepignore         TODO(app-cicd)-@org/platform-team

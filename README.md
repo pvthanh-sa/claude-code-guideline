@@ -29,7 +29,7 @@ Enforced coding standards across different file types:
 - **`security.md`**: Globals preventing hardcoded credentials, wildcard IAM permissions in prod.
 
 ### 4. Skills (`.claude/skills/`)
-Domain skills, on top of the seven pipeline stages below. Simply type `/` in Claude Code to see and trigger them:
+Domain skills, on top of the eight pipeline stages below. Simply type `/` in Claude Code to see and trigger them:
 1. `terraform-engineer`: **(Custom)** Handles module development, state management, and infra review.
 2. `devops-engineer`: **(Custom)** Encodes strict CI/CD patterns, deployment strategies, release automation.
 3. `ansible-engineer`: **(Custom)** Playbook/role authoring, inventory design, Vault, the verify ladder.
@@ -52,7 +52,7 @@ Domain skills, on top of the seven pipeline stages below. Simply type `/` in Cla
 
 ## 🔁 DevOps Pipeline (human-in-the-loop)
 
-Beyond individual skills, seven of them chain into an end-to-end flow with a **human approval
+Beyond individual skills, eight of them chain into an end-to-end flow with a **human approval
 gate at every step** — Claude never auto-advances and never runs `terraform apply`,
 `ansible-playbook`, `git push`, or commits:
 
@@ -61,6 +61,8 @@ gate at every step** — Claude never auto-advances and never runs `terraform ap
       G1               G2               G3              ↓             G4               G5               G6
                                                  /ansible-implement
                                                         G3b
+                                                 /app-cicd  (in each server/client repo)
+                                                        G3c
 ```
 
 - **Stage 1 — `/spec-architect`**: co-design `docs/specs/<name>.spec.md` (Well-Architected + pricing).
@@ -70,6 +72,14 @@ gate at every step** — Claude never auto-advances and never runs `terraform ap
 - **Stage 3b — `/ansible-implement`** *(only when the stack has hosts to configure)*: turn a spec,
   runbook or bash script into an idempotent role → `yamllint/--syntax-check/ansible-lint` → a
   reviewed `--check --diff`. Terraform provisions, Ansible configures, so it runs after the apply.
+- **Stage 3c — `/app-cicd`** *(in each application repo, once its infra exists)*: evaluate the tools
+  for that repo (fit, what the org already runs, latest release and advisories, licence, first-run
+  signal → `docs/cicd-decisions.md`), then install App CI (build/test, SAST, dependency scan, image
+  scan before push, workflow audit — which tool does each job, and the date that was evaluated, is
+  kept in one place: [`knowledge/templates/app-cicd/README.md` → *Tool choices*](knowledge/templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch))
+  and one CD workflow matched to the platform (ECS CodeDeploy blue/green, a GitOps repo for the
+  cluster's existing Argo CD/Flux, or S3 + CloudFront) over OIDC, SHA-pinned, verified with the
+  tools CI runs. You wire GitHub and merge.
 - **Stage 4 — `/infra-review`**: a parallel **Workflow**, stack-aware — Terraform gets
   `security-auditor` + `infra-reviewer` + `cost-optimizer`, Ansible gets `security-auditor` +
   `ansible-reviewer`, a mixed repo gets all four — synthesized into one severity-ranked go/no-go report.

@@ -429,7 +429,9 @@ script; the gate must exist *before* that happens):
 {
   grep -qxF ".mcp.json" .gitignore 2>/dev/null || echo ".mcp.json"
   grep -qxF ".claude/"  .gitignore 2>/dev/null || echo ".claude/"
-  for p in "certs/" "*.pem" "*.key" ".terraform/" "*.tfstate" "*.tfstate.*" "backend-*.hcl"; do
+  # A saved plan (tfplan, tfplan-destroy, prod.tfplan) embeds state — every secret in cleartext.
+  for p in "certs/" "*.pem" "*.key" ".terraform/" "*.tfstate" "*.tfstate.*" "backend-*.hcl" \
+           "tfplan*" "*.tfplan*"; do
     grep -qxF "$p" .gitignore 2>/dev/null || echo "$p"
   done
   # Ansible only — the filled inventory/vars carry real hosts and secrets; the .example twins

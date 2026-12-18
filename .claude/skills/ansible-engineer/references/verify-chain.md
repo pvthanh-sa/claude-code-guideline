@@ -248,9 +248,9 @@ molecule test                                  # full cycle, destroys at the end
   against the scenario's configuration while appearing to test the repo's.
 
 - **Give the platforms a named group and target that, not `hosts: all`.** The CI targeting-safety
-  gate greps every playbook for `hosts: all` and does **not** special-case `molecule/` — a scenario
-  written the conventional way fails the PR. That is deliberate: a grep-based guard with exceptions
-  is one people learn to route around, and `groups: [<name>]` on the platform plus `hosts: <name>`
+  gate reads every play's `hosts:` (any spelling of "every host": `all`, `'*'`, a list holding
+  `all`, `all:!x`) and does **not** special-case `molecule/` — a scenario written the conventional
+  way fails the PR. That is deliberate: a guard with exceptions is one people learn to route around, and `groups: [<name>]` on the platform plus `hosts: <name>`
   in converge/prepare/verify costs one line. Molecule's own create/destroy playbooks target
   localhost and are unaffected.
 
@@ -288,13 +288,14 @@ behavior on a real staging host with `--check --diff`.
 `knowledge/templates/ansible/scan.yml` (guideline repo) → copy to
 `.github/workflows/ansible-scan.yml`. `/ansible-implement` installs it for you.
 
-It mirrors the two-tier doctrine already used for Terraform: advisory reporters plus one blocking
-gate, path-filtered so unrelated PRs don't pay for it.
+It mirrors the two-tier doctrine already used for Terraform: advisory reporters plus blocking gates.
 
-- `yamllint` + `--syntax-check` — run, report, do not fail the build
-- `ansible-lint --profile production` — **fails the build on errors**
-- Path filter: `ansible/**`, `roles/**`, `playbooks/**`, `group_vars/**`, `host_vars/**`,
-  `requirements.yml`
+- `yamllint` — runs and reports, never fails the build
+- `--syntax-check` and `ansible-lint --profile production` — **fail the build**
+- Targeting safety — **fails the build** on a play aimed at every host, on `host_key_checking`
+  disabled, and on ssh options that switch host verification off
+- **No `paths:` filter**: the job is a Required check, and a workflow skipped by a filter reports no
+  status, so the PR would wait for it forever
 
 The local gate alone is not enough — CI is the defense-in-depth copy.
 

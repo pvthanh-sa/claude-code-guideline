@@ -118,6 +118,12 @@ reader should finish §1–§3 with a correct mental model, then use §4–§8 a
   are piped in with `-e` at run time — because that seam is the single most misunderstood part of a
   Terraform + Ansible estate, and it is invisible in both the `.tf` and the role on its own.
   Provisioning belongs in §4; what runs *inside* the host belongs here.
+- **§4.2 Delivery (application repos)** — include **only when** spec §8.2 lists app repos or the env
+  has a `github-deploy.tf`; omit it otherwise. One row per app repo per environment: *app repo ·
+  target · deploy role (name, trust `repo:<org>/<repo>:environment:<env>`) · what it may touch ·
+  GitHub Environment*. Then one line naming the seam — the `app_deploy_contract` output Stage 3c loads
+  into each repo's GitHub Environment. The role is infrastructure, but nothing else in this doc says
+  which repo can deploy what — and a reviewer auditing access starts exactly there.
 - Link out rather than duplicate: spec, review report, dashboards.
 - The template intentionally has **no Operations/runbook or change-log section** — this doc describes
   what the infrastructure *is*, not how to operate it. Keep ops/runbooks in their own doc.

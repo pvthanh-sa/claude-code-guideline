@@ -1,0 +1,41 @@
+# Dependabot for an application repo. Installed by /app-cicd (Stage 3c) when the repo has none;
+# when it has one, /app-cicd adds the missing ecosystems instead of overwriting it.
+#
+# github-actions is the entry that matters most here: every `uses:` in the workflows is pinned to a
+# commit SHA, and this is what keeps those pins (and their `# vX.Y.Z` comments) current.
+#
+# cooldown: a release must be this many days old before Dependabot proposes it. Most hijacked
+# releases (tj-actions/changed-files 2025, trivy-action 2026) were caught and pulled within a day;
+# a week of delay keeps them out of your PR queue entirely. Security updates are not delayed.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ['*']
+
+  # >>> app-cicd:ecosystems — /app-cicd keeps the entries for what this repo actually uses.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
+    open-pull-requests-limit: 10
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  # <<< app-cicd:ecosystems

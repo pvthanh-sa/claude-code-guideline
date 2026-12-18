@@ -183,124 +183,89 @@ Tag push (v*)  → CI → Setup (production) → Build & Deploy (S3 + CloudFront
 
 ## 4. GitHub Actions OIDC (Terraform Module)
 
-### IAM Role Permissions for CI/CD
+One deploy role per application repo **and environment**, trusted by one exact claim and holding
+only what that target's pipeline does. The library module is fail-closed: `subject_claims` is
+required (no wildcard, `StringEquals`), and the role has no permissions until the caller attaches
+them.
+
 ```hcl
-data "aws_iam_policy_document" "github_actions" {
-  # ECR: Build and push images
-  statement {
-    effect = "Allow"
-    actions = [
-      "ecr:GetAuthorizationToken",
-      "ecr:BatchCheckLayerAvailability",
-      "ecr:GetDownloadUrlForLayer",
-      "ecr:BatchGetImage",
-      "ecr:PutImage",
-      "ecr:InitiateLayerUpload",
-      "ecr:UploadLayerPart",
-      "ecr:CompleteLayerUpload"
-    ]
-    resources = ["*"]
-  }
+module "github_deploy_api" {
+  source               = "../../modules/aws_oidc_with_github_actions"
+  create_oidc_provider = false # one provider per account; only the first role creates it
+  app_name             = local.app_name
+  github_org           = "<org>"
+  github_repositories  = ["<repo>"]
+  subject_claims       = ["repo:<org>/<repo>:environment:${local.github_environment}"]
+  tags                 = local.tags
+}
 
-  # ECS: Update services, describe tasks, register task definitions
-  statement {
-    effect = "Allow"
-    actions = [
-      "ecs:DescribeServices",
-      "ecs:DescribeTaskDefinition",
-      "ecs:DescribeTasks",
-      "ecs:ListTasks",
-      "ecs:RegisterTaskDefinition",
-      "ecs:UpdateService",
-      "ecs:TagResource",
-      "ecs:ListTagsForResource"
-    ]
-    resources = ["*"]
-  }
-
-  # CodeDeploy: Create and track deployments
-  statement {
-    effect = "Allow"
-    actions = [
-      "codedeploy:CreateDeployment",
-      "codedeploy:GetDeployment",
-      "codedeploy:GetDeploymentConfig",
-      "codedeploy:RegisterApplicationRevision"
-    ]
-    resources = ["*"]
-  }
-
-  # S3: Upload artifacts (appspec, frontend assets)
-  statement {
-    effect    = "Allow"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:DeleteObject"]
-    resources = ["arn:aws:s3:::${var.app_name}-*", "arn:aws:s3:::${var.app_name}-*/*"]
-  }
-
-  # CloudFront: Create invalidations
-  statement {
-    effect    = "Allow"
-    actions   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
-    resources = ["*"]
-  }
-
-  # IAM: PassRole for ECS task roles
-  statement {
-    effect    = "Allow"
-    actions   = ["iam:PassRole"]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "iam:PassedToService"
-      values   = ["ecs-tasks.amazonaws.com"]
-    }
-  }
+resource "aws_iam_role_policy" "github_deploy_api" {
+  name   = "${local.app_name}-github-deploy"
+  role   = module.github_deploy_api.iam_role_name
+  policy = data.aws_iam_policy_document.github_deploy_api.json # the target's policy, below
 }
 ```
+
+The policy per target — ECS with CodeDeploy, GitOps, static site — is in
+`knowledge/templates/app-cicd/README.md` → *IAM — least privilege per target*: ECR actions on the
+app's repository ARN, CodeDeploy on its application and deployment group, `iam:PassRole` on the
+app's two task roles, S3 and CloudFront on its own bucket and distribution. Never `Resource "*"`
+except `ecr:GetAuthorizationToken` and the ECS task-definition actions that have no resource-level
+permissions.
 
 ## 5. Scheduled ECS Tasks
 
-### EventBridge + ECS Pattern
+Reference environment: `environments/scheduled_ecs_task_sample` in the module library.
+
 ```hcl
-# EventBridge rule
-resource "aws_cloudwatch_event_rule" "scheduled_task" {
-  name                = "${var.app_name}-schedule"
-  schedule_expression = var.schedule_expression  # "cron(0 9 * * ? *)"
+module "job" {
+  source        = "../../modules/ecs_scheduled_task"
+  app_name      = local.app_name
+  ecr_image_uri = "${module.ecr.repository_url}:${var.image_commit_sha}" # or @sha256:…; never :latest
+  container_secrets = [{ name = "DATABASE_PASSWORD", valueFrom = aws_secretsmanager_secret.db.arn }]
+  task_execution_role_policy_arns = [aws_iam_policy.read_db_secret.arn]
+  tags          = local.tags
 }
 
-resource "aws_cloudwatch_event_target" "ecs" {
-  rule     = aws_cloudwatch_event_rule.scheduled_task.name
-  arn      = var.cluster_arn
-  role_arn = aws_iam_role.eventbridge.arn
-
-  ecs_target {
-    task_definition_arn = var.task_definition_arn
-    launch_type         = "FARGATE"
-
-    network_configuration {
-      subnets         = var.subnet_ids
-      security_groups = var.security_group_ids
-    }
-  }
+module "job_schedule" {
+  source                  = "../../modules/scheduled_task_eventbridge"
+  app_name                = local.app_name
+  schedule_expression     = "cron(0 9 * * ? *)" # UTC
+  target_type             = "ecs"
+  ecs_cluster_arn         = module.job.cluster_arn
+  ecs_task_definition_arn = module.job.task_definition_arn
+  ecs_pass_role_arns      = [module.job.task_role_arn, module.job.task_execution_role_arn]
+  ecs_subnet_ids          = var.private_subnet_ids
+  ecs_security_group_ids  = [aws_security_group.job.id]
+  tags                    = local.tags
 }
 ```
 
+- **Release** = a new `image_commit_sha` (IMMUTABLE repository), planned and applied: Terraform owns
+  the task definition, so the rule's target follows it. A job released several times a day is the
+  case for CI registering revisions and updating the target instead — a different design.
+- **Secrets** — the secret container only; the value is set out-of-band
+  (`put-secret-value --secret-string file:///dev/stdin`), never through a tfvars variable.
+
 ### Monitoring Pattern
 ```hcl
-# Alert if scheduled task hasn't run (heartbeat)
-module "eventbridge_alarm" {
-  source       = "../../scheduled_ecs_task_modules/cloudwatch_alarm_eventbridge"
-  app_name     = var.app_name
-  rule_name    = aws_cloudwatch_event_rule.scheduled_task.name
-  alarm_actions = [var.sns_topic_arn]
+# Alert if the rule stopped firing (heartbeat), and on failed invocations
+module "job_schedule_alarms" {
+  source                        = "../../modules/cloudwatch_alarm_eventbridge"
+  app_name                      = local.app_name
+  rule_name                     = module.job_schedule.rule_name
+  chatbot_alert_sns_topic_arn   = module.chatbot_slack.chatbot_sns_topic_arn
+  enable_invocations_monitoring = true
+  invocations_low_period        = 7200 # at least twice the schedule interval
 }
 
-# Alert on task failures (log pattern)
-module "ecs_alarm" {
-  source         = "../../scheduled_ecs_task_modules/cloudwatch_alarm_ecs_scheduled_task"
-  app_name       = var.app_name
-  log_group_name = aws_cloudwatch_log_group.task.name
-  alarm_actions  = [var.sns_topic_arn]
+# Alert on error lines in the task's log, CPU and memory
+module "job_alarms" {
+  source                      = "../../modules/cloudwatch_alarm_ecs_scheduled_task"
+  app_name                    = local.app_name
+  cluster_name                = module.job.cluster_name
+  log_group_name              = module.job.log_group_name
+  chatbot_alert_sns_topic_arn = module.chatbot_slack.chatbot_sns_topic_arn
 }
 ```
 

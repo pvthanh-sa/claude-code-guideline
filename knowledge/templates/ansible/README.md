@@ -14,21 +14,25 @@ config for this repo — nothing here is read at runtime by the pipeline itself.
 
 ## The CI gate (`scan.yml`)
 
-Same two-tier doctrine as `iac-scan.yml`: advisory reporters plus one blocking gate, path-filtered so
-unrelated PRs don't pay for it.
+Same two-tier doctrine as `iac-scan.yml`: advisory reporters plus one blocking gate. It has **no**
+`paths:` filter, on purpose: it is meant to be a Required check, and a workflow skipped by a filter
+reports no status, so the PR waits forever. Same supply-chain bar as the app kit: `permissions: {}`
+with `contents: read` on the job, every action pinned to a commit SHA, `persist-credentials: false`,
+a `timeout-minutes`. The guideline repo's weekly *Kit currency* run checks those pins.
 
 | Step | Tool | Blocking? |
 |------|------|-----------|
 | Style | `yamllint -f github` | report-only (`continue-on-error`) |
 | Syntax | `ansible-playbook --syntax-check` | ✅ blocks |
 | Lint | `ansible-lint --profile production` | ✅ blocks — the real gate |
-| Targeting safety | `grep` for `hosts: all` and disabled `host_key_checking` | ✅ blocks (warns on a templated `hosts:`) |
+| Targeting safety | every play's `hosts:` parsed as YAML (`all`, `'*'`, `~.*`, list forms, `all:!x`); `host_key_checking` disabled; ssh options that turn host verification off (`StrictHostKeyChecking no`, `UserKnownHostsFile /dev/null`) in `ansible.cfg`, vars or the inventory | ✅ blocks (warns on a templated `hosts:`) |
 
 Deliberately absent: any job that **runs** a playbook against a host. CI lints; humans apply.
 
 The targeting-safety step exists because linting cannot express blast radius. `hosts: all` and
 `host_key_checking = False` are Critical findings in
-`.claude/skills/ansible-engineer/references/review-checklist.md`, and both are one-line greps.
+`.claude/skills/ansible-engineer/references/review-checklist.md`. `hosts:` is parsed rather than
+grepped because a grep sees one spelling, and a play can say "every host" in at least six.
 
 ## Three things that will bite you
 

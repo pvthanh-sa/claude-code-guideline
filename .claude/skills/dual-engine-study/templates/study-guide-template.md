@@ -9,6 +9,7 @@ Rules:
 - The Goal asks only for what the core steps practise; optional steps never carry a goal.
 - Each PREDICT failure is grounded in the corpus (grep first); DIAGNOSE only where the docs describe the failure mechanisms;
   INCIDENT starters give a symptom only, never the cause.
+- Depth follows the intake goal, not the docs. For a foundation goal, no goal, model, prompt or reference diagram goes below components and their jobs (no packet rewriting, tunnels, IPs, ports, timers or library internals); a doc that does is not ticked when another source covers the module, and the module gets a Black boxes line.
 - Listen back: the prompt's fixed part stays under about 360 characters, so three missed links still fit a 500-character focus box.
 - Gemini: one or two core commands per module, chosen for what the docs cannot give (current practice, production scale,
   an abstract model); the rest go under "Optional".
@@ -52,6 +53,8 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
 
 **Model:** {{2–4 sentences: the components and the causal flow}}
 
+{{Only where this module's docs go deeper than the depth set at intake:}} **Black boxes:** {{the implementation details to leave as one line, which doc goes into them, and the one-line phrase to use instead, e.g. "Say \"kube-proxy forwards it to a ready Pod\" and move on."}}
+
 **Why these steps:** {{2–4 sentences: what kind of thing this module is (a chain, a path, a comparison, a set of feedback loops, an abstract mapping), which steps that calls for, which usual steps are left out and why, and what Gemini adds that the docs cannot}}
 
 **Before you start:**
@@ -79,8 +82,8 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
    - {{failure 4}}
    - {{failure 5}}
 6. {{Only where the docs describe the failure mechanisms:}} **Diagnose** (NotebookLM chat): send `DIAGNOSE {{module topic}}` and investigate from the first symptom.
-7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-8. **{{Gemini step name}}** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+8. **{{Gemini step name}}** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    {{CONTEXT / INCIDENT / ANALOGY: the module's first core Gemini prompt}}
    ```
@@ -102,7 +105,7 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
    ```
    Module: {{module name and sections}}.
    Every question must be a scenario in a running system: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -112,7 +115,7 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. {{From the second module on:}} **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–{{N}}` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–{{N}}`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files{{, plus the files of every earlier module your lines come from (from the second module on)}}. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files{{, plus the files of every earlier module your lines come from (from the second module on)}}. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module {{N}}, {{module name}}. First, in one minute, follow {{the module's TRACE event, in a few words}}, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```

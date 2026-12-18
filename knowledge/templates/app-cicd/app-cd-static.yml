@@ -1,0 +1,479 @@
+# App CD — static front end → Amazon S3 → Amazon CloudFront.
+# Installed by /app-cicd (Stage 3c, --target static). Kit and rationale: knowledge/templates/app-cicd/README.md
+#
+#   setup    which environment this run deploys to (branch / release tag / manual) and, for
+#            production, that the tagged commit is merged and passed CI. No credentials.
+#   build    the repo's build with the environment's PUBLIC config. No cloud credentials and no
+#            id-token: every dependency's install scripts run here, so there is nothing to steal.
+#   deploy   ONE job behind the GitHub Environment, running only the AWS CLI on the built files:
+#            verify the artifact → upload → invalidate → smoke test → prune → record the release
+#
+# Two jobs here, one in the container targets, on purpose. `npm ci` runs every dependency's install
+# scripts; in a job with `id-token: write` any of them could mint the production OIDC token and
+# assume the deploy role from elsewhere. The image targets keep one job because their ECR URI (it
+# carries the account ID secret) cannot cross a job boundary; here nothing secret does — the build
+# hands over an artifact and its checksum. The approval is still asked once: only `deploy` has the
+# environment.
+#
+# Upload order — no deploy serves a page whose scripts are missing, and no OPEN tab loses its chunks:
+#   1. hashed assets (new file names; long, immutable cache)  — nothing references them yet
+#   2. everything else (index.html, …; revalidated on every request)
+#   3. CloudFront invalidation, waited on; a smoke test of the live page and every script it loads
+#   4. prune only what neither this release NOR THE PREVIOUS ONE has. A tab opened before this deploy
+#      keeps lazy-loading the previous release's chunks (an SPA fallback would otherwise answer a
+#      deleted chunk with index.html); they leave with the next deploy.
+#
+# Values baked into a front-end bundle are readable by anyone who loads the page. Build-time
+# variables are PUBLIC configuration only (API URL, feature flags) — never a secret.
+name: App CD (static)
+
+on:
+  push:
+    branches: [develop, staging]
+    tags: ['v*']                   # → production; `setup` admits only vMAJOR.MINOR.PATCH[-suffix]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Non-production environment to deploy the selected ref to
+        type: choice
+        options: [develop, staging]
+
+permissions: {}
+
+# Per ref: a newer push replaces a run still QUEUED, but never cancels one that is running. The
+# deploy job additionally serialises everything that targets the same environment.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 35          # the production check may wait for App CI on the tagged commit
+    permissions:
+      contents: read             # compare the tagged commit with the release branch
+      actions: read              # find the required workflows' runs for that commit
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+    steps:
+      - name: Map the trigger to an environment
+        id: env
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$EVENT:$GITHUB_REF" in
+            push:refs/tags/v*)        env=production ;;
+            push:refs/heads/staging)  env=staging ;;
+            push:refs/heads/develop)  env=develop ;;
+            workflow_dispatch:*)      env="$INPUT_ENV" ;;
+            *) echo "::error::no environment is mapped to $EVENT on $GITHUB_REF"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$env" = production ]; then
+            echo "::error::production deploys come from a release tag, never from a manual run"; exit 1
+          fi
+          # The trigger's `v*` glob also matches `vendor-fix` or `v2-test`: only a release tag ships.
+          if [ "$env" = production ] && ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not a release tag (vMAJOR.MINOR.PATCH[-suffix]) — nothing deployed"; exit 1
+          fi
+          echo "environment=$env" >> "$GITHUB_OUTPUT"
+
+      # Who may push a tag is a repository setting (a tag ruleset), and Required reviewers on the
+      # production environment depend on the GitHub plan (private repos: Enterprise only). This check
+      # holds on every plan: production ships only a commit that is on the release branch AND passed
+      # the required workflows. Without it, any tag on any commit — an unmerged branch, a red build —
+      # goes to production.
+      - name: Production — the tagged commit is merged and passed CI
+        if: steps.env.outputs.environment == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}   # /app-cicd: the branch releases are tagged from
+          REQUIRED_WORKFLOWS: app-ci.yml secret-scan.yml                   # /app-cicd: the workflows behind the required checks
+        run: |
+          set -euo pipefail
+          # compare <branch>...<commit>: "behind" or "identical" = the commit is already on the branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_BRANCH...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) echo "$GITHUB_SHA is on $RELEASE_BRANCH" ;;
+            *) echo "::error::$GITHUB_SHA is not on $RELEASE_BRANCH (compare: $status) — tag a merged commit"; exit 1 ;;
+          esac
+          for wf in $REQUIRED_WORKFLOWS; do
+            # The tag usually arrives seconds after the merge: wait for that commit's run to finish
+            # (up to 30 min), but never accept a missing, cancelled or failed one.
+            for i in $(seq 1 60); do
+              runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$GITHUB_SHA&per_page=50" \
+                       --jq '[.workflow_runs[] | {status, conclusion}]')
+              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+                echo "$wf passed for $GITHUB_SHA"; continue 2
+              fi
+              if jq -e 'length > 0 and all(.[]; .status == "completed")' <<<"$runs" >/dev/null || \
+                 { [ "$i" -gt 10 ] && jq -e 'length == 0' <<<"$runs" >/dev/null; }; then
+                echo "::error::$wf has no successful run for $GITHUB_SHA ($(jq -c . <<<"$runs")) — production ships only commits that passed it"
+                exit 1
+              fi
+              sleep 30
+            done
+            echo "::error::$wf is still running for $GITHUB_SHA after 30 minutes"; exit 1
+          done
+
+  build:
+    name: build (${{ needs.setup.outputs.environment }})
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read               # nothing else: no id-token, no environment, no secrets
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      BUILD_DIR: dist              # /app-cicd sets the framework's output directory
+      MIN_FILES: '3'               # fewer files than this is a broken build, never a release
+      ALLOW_SOURCE_MAPS: 'false'   # 'true' only when the source is meant to be public; maps for an error
+                                   # tracker are uploaded to it and deleted inside the build block
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Public build config per environment, committed and reviewed: deploy/static/<env>.env, one
+      # NAME=value per line. Only names with a public-bundle prefix pass, so a secret cannot slip
+      # in under an ordinary name. (This job deliberately has no environment, so it cannot read
+      # Environment variables — reading them would bring the approval and the id-token with it.)
+      - name: Load the public build config
+        env:
+          PUBLIC_PREFIXES: VITE_ NEXT_PUBLIC_ NUXT_PUBLIC_ REACT_APP_ PUBLIC_   # /app-cicd: the framework's prefix
+        run: |
+          set -euo pipefail
+          f="deploy/static/$ENVIRONMENT.env"
+          [ -f "$f" ] || { echo "No $f — building with no per-environment config"; exit 0; }
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            case "$line" in ''|'#'*) continue ;; esac
+            name="${line%%=*}"
+            if [[ "$line" != *=* || ! "$name" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+              echo "::error file=$f::expected NAME=value, got '${line:0:40}'"; exit 1
+            fi
+            ok=0; for p in $PUBLIC_PREFIXES; do [[ "$name" == "$p"* ]] && ok=1; done
+            [ "$ok" = 1 ] || { echo "::error file=$f::$name has no public prefix ($PUBLIC_PREFIXES) — a bundle is public; secrets never go in one"; exit 1; }
+            [[ "$line" != *'TODO(app-cicd)'* ]] || { echo "::error file=$f::$name is still a TODO(app-cicd) placeholder"; exit 1; }
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+            echo "  $name"
+          done < "$f"
+
+      # >>> app-cicd:build — /app-cicd replaces this block with the repo's own build.
+      # No dependency cache in a release build: a cache any branch run could have written must not
+      # end up inside what ships. CI (app-ci.yml) is where the cache pays off.
+      # An exact Node version, so a rebuild of the same commit produces the same bundle: .nvmrc, or
+      # the exact version from package.json `engines` — never a floating major.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build
+        run: npm run build
+        env:
+          NODE_ENV: production
+      # <<< app-cicd:build
+
+      # Everything in the build output is downloaded by anyone who opens the site. The secret scan of
+      # the repo (secret-scan.yml) cannot see a value that only exists after the build — an env var
+      # the bundler inlined, a key pulled in by a dependency. Same scanner, same .gitleaks.toml.
+      - name: Scan the build output for secrets (Betterleaks)
+        run: |
+          set -euo pipefail
+          cfg=(); [ -f .gitleaks.toml ] && cfg=(--config /repo/.gitleaks.toml)
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo:ro" -w /repo \
+            ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 \
+            dir "$BUILD_DIR" --redact --no-banner -v "${cfg[@]}" \
+            || { echo "::error::a secret is in the build output — it would be public. Remove it from the bundle (and rotate it)"; exit 1; }
+
+      - name: Check the build output and pack it
+        id: pack
+        run: |
+          set -euo pipefail
+          # An empty or relocated output (Angular's dist/<project>/browser, a framework upgrade that
+          # moved it) must fail HERE. Deployed, the prune would remove index.html and every asset.
+          [ -f "$BUILD_DIR/index.html" ] || { echo "::error::$BUILD_DIR/index.html not found — set BUILD_DIR to the framework's output directory"; exit 1; }
+          n=$(find "$BUILD_DIR" -type f | wc -l)
+          [ "$n" -ge "$MIN_FILES" ] || { echo "::error::$BUILD_DIR holds only $n file(s) — refusing to ship a broken build"; exit 1; }
+          # A source map publishes the original source, comments included.
+          maps=$(find "$BUILD_DIR" -type f -name '*.map' | head -5)
+          if [ -n "$maps" ] && [ "$ALLOW_SOURCE_MAPS" != true ]; then
+            echo "::error::source maps in the build output (${maps//$'\n'/, }) — disable them for production, upload them to the error tracker and delete them in the build block, or set ALLOW_SOURCE_MAPS: 'true'"
+            exit 1
+          fi
+          tar -C "$BUILD_DIR" -cf "$RUNNER_TEMP/site.tar" .
+          sum=$(sha256sum "$RUNNER_TEMP/site.tar" | cut -d' ' -f1)
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+          echo "Packed $n file(s) from $BUILD_DIR — sha256 $sum"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-${{ needs.setup.outputs.environment }}-${{ github.sha }}
+          path: ${{ runner.temp }}/site.tar
+          if-no-files-found: error
+          retention-days: 30         # also the rollback source: re-running `deploy` reuses it
+
+  deploy:
+    name: deploy (${{ needs.setup.outputs.environment }})
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ needs.setup.outputs.environment }}
+    concurrency:
+      group: deploy-${{ github.workflow }}-${{ needs.setup.outputs.environment }}   # per workflow: a second CD workflow in the repo never replaces this one's pending deploy
+      cancel-in-progress: false
+    permissions:
+      id-token: write              # OIDC → AWS; this job runs no code from the repo or its dependencies
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      CLOUDFRONT_DISTRIBUTION_ID: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+      IMMUTABLE_DIR: ''            # /app-cicd: a directory ONLY the bundler writes (Next `_next/static`, Nuxt
+                                   # `_nuxt`, CRA `static`) — all of it cached for a year. '' for Vite: its
+                                   # `assets/` also receives public/assets/*, files with no hash in the name
+      MANIFEST: _deploy/release-manifest.txt   # the live release's file list — what the next prune keeps
+    steps:
+      - name: Check the environment is configured
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_DEPLOY_ROLE_NAME: ${{ vars.AWS_DEPLOY_ROLE_NAME }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in AWS_ACCOUNT_ID AWS_DEPLOY_ROLE_NAME AWS_REGION S3_BUCKET CLOUDFRONT_DISTRIBUTION_ID; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::GitHub Environment '$ENVIRONMENT' is missing: ${missing[*]} (README → Terraform → GitHub Environment)"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-${{ needs.setup.outputs.environment }}-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact
+
+      - name: Verify and unpack the build
+        env:
+          EXPECTED: ${{ needs.build.outputs.sha256 }}
+          TARBALL: ${{ runner.temp }}/artifact/site.tar
+          SITE: ${{ runner.temp }}/site
+        run: |
+          set -euo pipefail
+          [ -n "$EXPECTED" ] || { echo "::error::the build job reported no checksum"; exit 1; }
+          echo "$EXPECTED  $TARBALL" | sha256sum -c -
+          mkdir -p "$SITE" && tar -C "$SITE" -xf "$TARBALL"
+          test -f "$SITE/index.html"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Read the live release's file list
+        id: previous
+        run: |
+          set -euo pipefail
+          prev="$RUNNER_TEMP/previous.txt"
+          if out=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$MANIFEST" 2>&1); then
+            aws s3 cp "s3://$S3_BUCKET/$MANIFEST" "$prev" --no-progress
+            echo "Live release: $(wc -l < "$prev") file(s)"
+          elif grep -q '(404)' <<<"$out"; then
+            : > "$prev"; echo "No $MANIFEST yet — first managed deploy"
+          else
+            echo "$out" >&2; exit 1    # AccessDenied, wrong bucket … — never read as "nothing live"
+          fi
+
+      # Year-long, immutable caching is right only for a file whose NAME changes when its content
+      # does. Decided per file, not per directory: Vite copies public/assets/* (no hash) into the same
+      # assets/ as its bundles, and service-worker helpers (workbox-<hash>.js) sit at the root.
+      # A name is hashed when a [.-]-separated token of 8+ letters/digits/underscores, with a digit
+      # or mixed case, comes right before the extension(s): index-BxYz12_a.js, main.3f2a1b9c.chunk.js.
+      # A mistake costs a revalidation (hashed file judged plain), never a year of a stale file —
+      # except a plain name that happens to match, e.g. a dated photo-20240101.png: rename it or
+      # accept that it is effectively immutable.
+      - name: Upload (content-hashed files first, then the rest)
+        env:
+          SITE: ${{ runner.temp }}/site
+          STAGE: ${{ runner.temp }}/stage
+        run: |
+          set -euo pipefail
+          python3 -I - "$SITE" "$STAGE" "$IMMUTABLE_DIR" <<'PY'
+          import os, re, sys
+          site, stage, imm_dir = sys.argv[1], sys.argv[2], sys.argv[3].strip("/")
+          token = re.compile(r"[.-]([A-Za-z0-9_]{8,})(?:\.[A-Za-z0-9]{1,8})+$")
+          def hashed(rel):
+              name = os.path.basename(rel)
+              if name.endswith((".html", ".htm")):
+                  return False
+              if imm_dir and (rel == imm_dir or rel.startswith(imm_dir + "/")):
+                  return True
+              m = token.search(name)
+              if not m:
+                  return False
+              t = m.group(1)
+              return any(c.isdigit() for c in t) or (t.lower() != t and t.upper() != t)
+          count = {"immutable": 0, "revalidate": 0}
+          for root, _, files in os.walk(site):
+              for f in files:
+                  src = os.path.join(root, f)
+                  rel = os.path.relpath(src, site)
+                  kind = "immutable" if hashed(rel) else "revalidate"
+                  dst = os.path.join(stage, kind, rel)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  os.link(src, dst)
+                  count[kind] += 1
+          print(f"{count['immutable']} content-hashed file(s) → immutable; {count['revalidate']} → no-cache")
+          PY
+          if [ -d "$STAGE/immutable" ]; then
+            aws s3 sync "$STAGE/immutable" "s3://$S3_BUCKET" \
+              --cache-control 'public,max-age=31536000,immutable' --no-progress
+          fi
+          aws s3 sync "$STAGE/revalidate" "s3://$S3_BUCKET" --cache-control 'no-cache' --no-progress
+
+      - name: Invalidate CloudFront and wait
+        id: invalidate
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          id=$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+                 --paths '/*' --query 'Invalidation.Id' --output text)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          aws cloudfront wait invalidation-completed --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --id "$id"
+
+      # The live page, then every same-origin script and stylesheet it loads, through CloudFront.
+      # A 200 is not enough: an SPA fallback answers a missing file with index.html and 200, so a
+      # script that comes back as text/html fails too. Off only for a site the runner cannot reach
+      # (IP allow-list, auth): set the variable SMOKE_TEST=false — and say why in cicd-decisions.md.
+      - name: Smoke test the live site
+        if: vars.SMOKE_TEST != 'false'
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          set -euo pipefail
+          url="${SITE_URL:-}"
+          [ -n "$url" ] || url="https://$(aws cloudfront get-distribution --id "$CLOUDFRONT_DISTRIBUTION_ID" \
+                                          --query Distribution.DomainName --output text)"
+          python3 -I - "$url" <<'PY'
+          import html.parser, sys, urllib.error, urllib.parse, urllib.request
+          base = sys.argv[1].rstrip("/") + "/"
+          def get(url):
+              req = urllib.request.Request(url, headers={"User-Agent": "app-cd-smoke-test", "Cache-Control": "no-cache"})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.status, r.headers.get("content-type", ""), r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers.get("content-type", ""), b""
+          status, ctype, body = get(base)
+          if status != 200 or "html" not in ctype:
+              print(f"::error::{base} answered {status} {ctype}"); sys.exit(1)
+          class Refs(html.parser.HTMLParser):
+              found = set()
+              def handle_starttag(self, tag, attrs):
+                  a = dict(attrs)
+                  rel = set((a.get("rel") or "").lower().split())
+                  if tag == "script" and a.get("src"):
+                      self.found.add(a["src"])
+                  elif tag == "link" and a.get("href") and rel & {"stylesheet", "modulepreload"}:
+                      self.found.add(a["href"])
+          p = Refs(); p.feed(body.decode("utf-8", "replace"))
+          origin = urllib.parse.urlsplit(base).netloc
+          refs = sorted(r for r in p.found if urllib.parse.urlsplit(urllib.parse.urljoin(base, r)).netloc == origin)
+          bad = []
+          for r in refs:
+              st, ct, _ = get(urllib.parse.urljoin(base, r))
+              if st != 200 or "text/html" in ct:
+                  bad.append(f"{r} → {st} {ct}")
+          print(f"{base}: 200, {len(refs)} same-origin script/style file(s) checked")
+          if not refs:
+              print("::warning::the page loads no same-origin script or stylesheet — is this the right site?")
+          for b in bad:
+              print(f"::error::{b}")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Prune what neither this release nor the previous one has
+        env:
+          SITE: ${{ runner.temp }}/site
+        run: |
+          set -euo pipefail
+          export LC_ALL=C               # one collation for sort and comm
+          t="$RUNNER_TEMP"
+          (cd "$SITE" && find . -type f | sed 's|^\./||' | sort -u) > "$t/current.txt"
+          if [ ! -s "$t/previous.txt" ]; then
+            echo "First managed deploy: nothing pruned. Files from before it go with the next deploy."
+          else
+            aws s3api list-objects-v2 --bucket "$S3_BUCKET" --query 'Contents[].Key' --output json > "$t/live.json"
+            jq -r '(. // [])[]' "$t/live.json" | { grep -v "^${MANIFEST%/*}/" || true; } | sort -u > "$t/live.txt"
+            sort -u "$t/current.txt" "$t/previous.txt" > "$t/keep.txt"
+            comm -23 "$t/live.txt" "$t/keep.txt" > "$t/delete.txt"
+            echo "Pruning $(wc -l < "$t/delete.txt") object(s)"
+            if [ -s "$t/delete.txt" ]; then
+              split -l 1000 "$t/delete.txt" "$t/del."
+              for f in "$t"/del.*; do
+                jq -Rn '{Objects: [inputs | {Key: .}], Quiet: true}' < "$f" > "$f.json"
+                errs=$(aws s3api delete-objects --bucket "$S3_BUCKET" --delete "file://$f.json" --output json \
+                         | jq '(.Errors // []) | length')
+                [ "$errs" = 0 ] || { echo "::error::$errs object(s) could not be deleted"; exit 1; }
+              done
+            fi
+          fi
+          # Recorded LAST: until this succeeds, the next deploy still keeps the release before.
+          aws s3 cp "$t/current.txt" "s3://$S3_BUCKET/$MANIFEST" \
+            --cache-control no-cache --content-type text/plain --no-progress
+
+      - name: Deployment summary
+        if: always()
+        env:
+          INVALIDATION: ${{ steps.invalidate.outputs.id }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Deployment → \`$ENVIRONMENT\` — $STATUS"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Bucket | \`$S3_BUCKET\` |"
+            echo "| Distribution | \`$CLOUDFRONT_DISTRIBUTION_ID\` |"
+            echo "| Invalidation | \`${INVALIDATION:-not reached}\` |"
+            echo
+            echo "### Rollback"
+            echo
+            echo "Open the previous release's **App CD** run and re-run only its \`deploy\` job (\"Re-run"
+            echo "job\"). It ships that run's own build artifact again — no rebuild, no new dependencies —"
+            echo "while the artifact is kept (30 days). The bucket is versioned (\`s3_frontend\`), so objects"
+            echo "can also be restored from S3 for 30 days."
+            echo
+            echo "Run: $RUN_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A deploy marker and a failure alert in the team channel — same step as app-cd-ecs.yml.
+      # DEPLOY_NOTIFY_TOPIC is the NAME of the house `chatbot_slack` module's SNS topic (its ARN carries
+      # the account ID, a secret here). Best effort: it never changes the outcome of the release.
+      - name: Notify the team channel
+        if: always() && vars.DEPLOY_NOTIFY_TOPIC != ''
+        continue-on-error: true
+        env:
+          TOPIC_NAME: ${{ vars.DEPLOY_NOTIFY_TOPIC }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in success) icon=":white_check_mark:" ;; cancelled) icon=":no_entry_sign:" ;; *) icon=":x:" ;; esac
+          msg=$(jq -n --arg icon "$icon" --arg repo "$GITHUB_REPOSITORY" --arg env "$ENVIRONMENT" --arg st "$STATUS" \
+                      --arg sha "${GITHUB_SHA:0:12}" --arg ref "$GITHUB_REF_NAME" --arg url "$RUN_URL" \
+                '{version: "1.0", source: "custom", content: {textType: "client-markdown",
+                  title: "\($icon) \($repo) → \($env): \($st)",
+                  description: "Commit `\($sha)` (\($ref))\nRun, summary and rollback: \($url)"}}')
+          aws sns publish --topic-arn "arn:aws:sns:$AWS_REGION:$AWS_ACCOUNT_ID:$TOPIC_NAME" --message "$msg" >/dev/null

@@ -75,6 +75,8 @@ Each stage is a discrete skill that **STOPS at an approval gate** — never auto
       G1               G2               G3              ↓             G4               G5               G6
                                                  /ansible-implement
                                                         G3b
+                                                 /app-cicd   (each server/client repo)
+                                                        G3c
 ```
 
 - **G1** — approve `docs/specs/<name>.spec.md` before init
@@ -84,6 +86,9 @@ Each stage is a discrete skill that **STOPS at an approval gate** — never auto
 - **G3b** — *(only when the stack has hosts to configure)* approve the Ansible role + its
   `--check --diff`; **you** run the playbook, never Claude. Ansible configures what Terraform
   provisioned, so it sits between apply and review — not at the end
+- **G3c** — *(in each application repo, after the infra it deploys to exists)* approve the App CI +
+  CD workflows `/app-cicd` installed and verified; **you** create the GitHub Environments, commit, open
+  the PR and merge — the merge is the first deploy. Terraform provisions, the pipeline delivers
 - **G4** — approve the review report → go / fix / no-go. Stack-aware: Terraform gets
   security + infra + cost, Ansible gets security + idempotency/secrets/privilege/targeting,
   a mixed repo gets all four in one report
@@ -95,7 +100,7 @@ The human is the driver; Claude is the co-pilot. No stage runs `terraform apply`
 ## Skills Available
 
 Type `/` to see all available skills:
-- **Pipeline:** spec-architect, init-project, iac-implement, ansible-implement, infra-review, infra-document, secret-scan
+- **Pipeline:** spec-architect, init-project, iac-implement, ansible-implement, app-cicd, infra-review, infra-document, secret-scan
 - **Infrastructure:** terraform-engineer, ansible-engineer, kubernetes-specialist, postgres-pro, cloud-architect, database-optimizer
 - **DevOps:** devops-engineer, monitoring-expert, sre-engineer, chaos-engineer, cli-developer, lb-keepalive, claude-review-setup
 - **Account:** offload (run a request on the company account's token; user-invoked only)

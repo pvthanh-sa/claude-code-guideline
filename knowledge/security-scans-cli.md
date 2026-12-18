@@ -184,7 +184,7 @@ Secrets are **always** treat-as-Critical (block + rotate).
 
 | Tool | File / mechanism |
 |------|------------------|
-| Trivy | `.trivyignore` — one rule ID per line (e.g. `AWS-0132`) |
+| Trivy | `<root>/.trivyignore.yaml` per Terraform root — `id`, `statement`, `expired_at` at most a year out (pass it with `--ignorefile`; a plain `.trivyignore` applies to every environment, and the iac-scan gate refuses it) |
 | Checkov | `.checkov.yaml` → `skip-check: [CKV_AWS_145]`, or inline `#checkov:skip=CKV_AWS_145:reason` |
 | tflint | `.tflint.hcl` rule blocks (`rule "..." { enabled = false }`) |
 | Betterleaks/Gitleaks | `.gitleaksignore` (fingerprints) or `.gitleaks.toml` allowlist (CEL/regex) |

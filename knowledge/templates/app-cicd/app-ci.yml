@@ -1,0 +1,316 @@
+# App CI — the quality and security gate for an APPLICATION repo (server or client).
+# Installed by /app-cicd (Stage 3c). Kit and rationale: knowledge/templates/app-cicd/README.md
+#
+# The jobs are fixed CAPABILITIES; the tools in them are the kit's evaluated defaults. Each was
+# re-checked for this repo before install, and a replacement (e.g. the org's SonarQube or CodeQL
+# instead of Semgrep) is recorded with its reason in docs/cicd-decisions.md.
+#
+#   job             tool                                         blocks the PR on
+#   build-test      the repo's own lint / test / build           any failure
+#   sast            Semgrep CE, ruleset p/default                ERROR-severity findings (on a PR: only NEW ones)
+#   dependencies    Syft SBOM of the source tree → Grype         HIGH/CRITICAL that have a fix
+#   container       hadolint → docker build → Trivy image        Dockerfile errors; HIGH/CRITICAL with a fix;
+#                   (server repos only — removed for a static     any secret baked into a layer
+#                   client by /app-cicd)
+#   workflow-lint   actionlint + zizmor over .github/            any finding at medium or above
+#   sonarqube       SonarQube quality gate                       the gate — runs ONLY when vars.SONAR_HOST_URL
+#                                                                is set, because SonarQube needs a server
+#
+# Secrets are NOT scanned here: secret-scan.yml (Betterleaks, the same file Stage 6 installs) does it
+# over the full history. One scanner, one config, one place to look.
+#
+# Every `uses:` is pinned to a full commit SHA (rules/cicd.md, production-facing repos) and Dependabot
+# keeps the pins current. Container images are pinned by digest; bump them by hand (Dependabot does
+# not read image references inside workflow steps).
+name: App CI
+
+# No `paths:` filter, deliberately: these jobs are meant to be REQUIRED status checks, and a workflow
+# skipped by a path filter reports no status at all — GitHub cannot tell "skipped" from "not started",
+# so the PR waits forever. Same reasoning as iac-scan.yml.
+on:
+  pull_request:
+  push:
+    branches: [main, develop, staging]   # /app-cicd sets this to the repo's long-lived branches
+
+permissions: {}   # every job declares exactly what it needs
+
+concurrency:
+  group: app-ci-${{ github.ref }}
+  # A PR run is safe to cancel when new commits arrive. A branch run is not: the CD setup job releases
+  # to production only a commit with a SUCCESSFUL run, so a merge cancelled by the next merge could
+  # never be tagged.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-test:
+    name: build / test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # >>> app-cicd:build-test — /app-cicd replaces this block with the repo's own commands.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc    # the version the release builds with (or node-version: '<exact>')
+          cache: npm
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm test --if-present
+      - run: npm run build --if-present
+      # <<< app-cicd:build-test
+
+  sast:
+    name: sast (semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload (public repo, or private with GitHub Code Security)
+      actions: read            # upload-sarif needs it on private repos
+    container:
+      image: semgrep/semgrep:1.186.0@sha256:6e1b04340e60e910fbb4ddbf3c857ab0918f064417ad5ac530014ccb3cf8c8f1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0             # --baseline-commit needs the PR's base commit in history
+          persist-credentials: false
+      - name: Semgrep scan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # --metrics=off: nothing about this repository is sent to semgrep.dev. The registry ruleset
+          # is still downloaded, which needs no account and no token.
+          set -- --config p/default --metrics=off \
+                 --sarif-output=semgrep.sarif --json-output=semgrep.json
+          # On a PR, report only what the PR INTRODUCES. A gate that fails on every finding already
+          # in the codebase is switched off within a week; this one stays on and stops the backlog
+          # from growing. Pushes to the long-lived branches scan everything.
+          if [ -n "${BASE_SHA:-}" ]; then set -- "$@" --baseline-commit "$BASE_SHA"; fi
+          semgrep scan "$@"
+      - name: Gate on ERROR severity
+        run: |
+          python3 -I - <<'PY'
+          import json, os
+          results = json.load(open("semgrep.json"))["results"]
+          blocking = {"ERROR", "HIGH", "CRITICAL"}
+          bad = [r for r in results if r["extra"].get("severity", "").upper() in blocking]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write(f"### Semgrep — {len(results)} finding(s), {len(bad)} blocking\n\n")
+              for r in bad[:50]:
+                  s.write(f"- `{r['path']}:{r['start']['line']}` **{r['check_id']}**\n")
+          for r in bad:
+              print(f"::error file={r['path']},line={r['start']['line']}::{r['check_id']}")
+          raise SystemExit(1 if bad else 0)
+          PY
+      - name: Upload SARIF
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  dependencies:
+    name: dependencies (syft + grype)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # /app-cicd sets 'true' for a static client: its bundle is built FROM devDependencies (the
+      # framework, often the UI libraries too), so Syft's default — skip them — leaves the only
+      # dependency scan of a front end blind. A server ships only `dependencies`: keep 'false'.
+      SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES: 'false'
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload (public repo, or private with GitHub Code Security)
+      actions: read            # upload-sarif needs it on private repos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SBOM of the source tree (Syft)
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: .
+          format: syft-json            # Grype's richest input; the artifact is kept for audit
+          output-file: ${{ runner.temp }}/sbom-source.syft.json
+          artifact-name: sbom-source.syft.json
+          upload-release-assets: false
+      - name: Scan the SBOM (Grype)
+        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          sbom: ${{ runner.temp }}/sbom-source.syft.json
+          config: .grype.yaml          # accepted risks live here, each with a reason and a revisit date
+          severity-cutoff: high
+          only-fixed: true             # fail only when an upgrade exists — the finding is actionable
+          fail-build: true
+          output-format: sarif
+          output-file: ${{ runner.temp }}/grype.sarif
+      - name: Summary
+        if: always()
+        env:
+          SARIF: ${{ runner.temp }}/grype.sarif
+        run: |
+          {
+            echo '### Grype — dependencies'
+            if [ -s "$SARIF" ]; then
+              echo
+              jq -r '.runs[0].results | "\(length) fixable finding(s), all severities — the job fails only on HIGH/CRITICAL"' "$SARIF"
+              echo
+              jq -r '.runs[0].results[:50][] | "- \(.message.text | split("\n")[0])"' "$SARIF"
+            else
+              echo '_No report produced — see the job log._'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload SARIF
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: ${{ runner.temp }}/grype.sarif
+          category: grype-dependencies
+
+  container:
+    name: container (hadolint, build, trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload (public repo, or private with GitHub Code Security)
+      actions: read            # upload-sarif needs it on private repos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint the Dockerfile (hadolint)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          config: .hadolint.yaml
+          failure-threshold: error     # the action's own default ('info') would override the config file
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image (not pushed — CI never holds registry credentials)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          provenance: false
+          platforms: linux/amd64
+          tags: app-ci:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # Checked on the BUILT image, not the Dockerfile: hadolint's DL3002 sees only an explicit
+      # `USER root`, so a Dockerfile with no USER at all — root by default — passes it.
+      - name: Check the image runs as non-root (rules/docker.md)
+        env:
+          IMAGE: app-ci:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          user=$(docker image inspect -f '{{.Config.User}}' "$IMAGE")
+          case "${user%%:*}" in
+            ''|root|0) echo "::error file=Dockerfile::the final stage runs as root (USER='$user') — add a non-root USER (rules/docker.md)"; exit 1 ;;
+          esac
+          echo "runs as '$user'"
+          # Not blocking: ECS and Kubernetes use their own health checks (task definition, probes)
+          # and ignore this one; hadolint's DL3057 cannot be used instead — it flags every build stage.
+          if [ "$(docker image inspect -f '{{if .Config.Healthcheck}}yes{{end}}' "$IMAGE")" != yes ]; then
+            echo "::warning file=Dockerfile::no HEALTHCHECK in the final stage (rules/docker.md) — fine when the platform defines the health check"
+          fi
+      - name: Scan the image for vulnerabilities (Trivy — fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # Pin the Trivy BINARY too: the action's own default (v0.70.0) is inside
+          # GHSA-mcj4-mphf-j9ff (HIGH, fixed in v0.71.1). The steps below reuse this install.
+          version: v0.76.2
+          image-ref: app-ci:${{ github.sha }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+      # A separate step on purpose: Trivy filters SECRETS by severity too, and most of its built-in
+      # secret rules are MEDIUM or LOW (Slack webhooks, Terraform Cloud and Grafana tokens, age keys…).
+      # Behind a HIGH,CRITICAL filter they would pass. Any secret in a layer blocks, whatever its rating.
+      - name: Scan the image for secrets baked into layers (Trivy — any severity)
+        if: success() || failure()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: app-ci:${{ github.sha }}
+          scanners: secret
+          exit-code: '1'
+          format: table
+          skip-setup-trivy: true
+      - name: Trivy SARIF for the Security tab
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: app-ci:${{ github.sha }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          limit-severities-for-sarif: true
+          exit-code: '0'
+          format: sarif
+          output: trivy-image.sarif
+          skip-setup-trivy: true
+      - name: Upload SARIF
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+  workflow-lint:
+    name: workflow-lint (actionlint + zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+      # The workflows that hold your AWS deploy role are themselves an attack surface: template
+      # injection, credentials left on disk, unpinned or impostor actions. zizmor audits for those.
+      - name: zizmor
+        # The action installs zizmor from a lock file it SHIPS — a zizmor release newer than the
+        # action has no lock and fails every run ("Unknown version"). Bump the two together;
+        # verify.sh and tool-currency.py check that the pinned action carries this version's lock.
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          min-severity: medium
+          advanced-security: false     # print and fail here; a Security-tab upload would not fail the job
+          annotations: true
+
+  sonarqube:
+    name: sonarqube
+    # Off until a SonarQube server (self-hosted, or SonarQube Cloud) exists: set the variable
+    # SONAR_HOST_URL and the secret SONAR_TOKEN, and add sonar-project.properties. Fork PRs and
+    # Dependabot PRs never get Actions secrets, so they skip rather than fail.
+    if: >-
+      vars.SONAR_HOST_URL != '' && github.event.pull_request.head.repo.fork != true
+      && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # blame data for "new code"
+          persist-credentials: false
+      - uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+        with:
+          args: -Dsonar.qualitygate.wait=true

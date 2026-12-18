@@ -52,9 +52,17 @@ skipped.
 6. **Status line.** Read `~/.claude/settings.json`. If it has no `statusLine`, add the block from
    §3 "Knowing it is on" (keep every other key). If it already has one, do not overwrite it. Show
    the user both and ask whether to replace theirs or call `statusline.py` from their script.
-7. **Optional, the browser.** If the user reads web pages through Playwright MCP, set it up with
+7. **Routing hook.** In the same file, add under `hooks.UserPromptSubmit` (merge with any
+   existing entries):
+   ```json
+   { "hooks": [ { "type": "command", "timeout": 5,
+       "command": "python3 -I \"$(readlink -f ~/.claude/skills/offload)/../../offload/route-reminder.py\"" } ] }
+   ```
+   It reminds the session to route each message while relay mode is on, and prints nothing
+   otherwise. Without it, a long relay drifts into the session answering everything itself.
+8. **Optional, the browser.** If the user reads web pages through Playwright MCP, set it up with
    `knowledge/playwright-mcp-setup.md` ("For an agent setting this up").
-8. **Hand over.** Tell the user to restart Claude Code, or run `/reload-skills` in an open session,
+9. **Hand over.** Tell the user to restart Claude Code, or run `/reload-skills` in an open session,
    then type `/offload`. The agent does not type it for them: the skill is user-invoked only (§1).
 
 For the admin → implement flow (§4), also:
@@ -226,6 +234,7 @@ the implement session.
 | The admin's messages are never relayed | `--from` missing or a different name. Check the name in `ListAgents`, then have the user type the line again with the right `--from`. Also check §2 "same permission mode": a session in another mode holds messages for approval. |
 | `the previous turn of this conversation is still running` | One turn at a time. Wait for the answer. |
 | An answer is missing what a connector would show | claude.ai connectors are off in the worker on purpose. That task belongs in a session. |
+| Offload is on but the session answers things itself | The routing hook (§2 step 7) is missing, or the session predates it: add it, restart, type `/offload` again. Every answer kept in the session should start with "Làm ở session này". |
 | `browser … isolated` in the header | Two workers in one directory at once; this one ran without stored logins. |
 
 ## 9. Where things are

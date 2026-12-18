@@ -82,6 +82,24 @@
 
 - **Not automatable** (stays a human runbook step): <e.g. vendor call, physical access, visual check>
 
+## 8.2 Application delivery (Stage 3c — omit if no app repo deploys onto this stack)
+> Each application repo that ships onto this infrastructure needs a deploy identity the infra repo
+> creates: one OIDC role **per environment**, trusting exactly `repo:<org>/<repo>:environment:<env>`,
+> with the least-privilege policy for its target (never a wildcard claim, never `Resource: "*"`).
+> Captured here, `/iac-implement` creates them in the first apply — instead of a second plan/apply
+> after `/app-cicd` once the app repo asks for them.
+
+| App repo (`org/repo`) | Kind | Target | Branch → environment | Runtime secrets |
+|-----------------------|------|--------|----------------------|-----------------|
+| <org/api> | server | ecs (CodeDeploy b/g) | develop → develop · staging → staging · tag v* → production | app secret (`create_app_secret`) |
+| <org/web> | static client | static (S3 + CloudFront) | develop → develop · tag v* → production | — (public build config only) |
+
+- **GitHub plan of the app repos:** <Free | Pro | Team | Enterprise Cloud> — *it decides what can
+  gate production on a **private** repo: Free has no environments at all (the kit's per-environment
+  OIDC trust cannot work); Pro/Team have environments, deployment-branch policies and tag rulesets
+  but **no Required reviewers**; Enterprise Cloud has all three. Without reviewers, production is
+  gated by the tag ruleset (who may create `v*`) plus the pipeline's merged-and-green check.*
+
 ## 9. Decisions needing the human (open at G1)
 > Two kinds of item — never leave a blank question for the reader to invent, and never fabricate facts:
 > - **Recommendation** = the best technical option + reason; you confirm or change it.

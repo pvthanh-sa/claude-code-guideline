@@ -1,0 +1,36 @@
+# Argo CD Application for one app × one environment — for a cluster that already runs Argo CD (Flux:
+# flux-kustomization.example.yaml). Lives in the GitOps repo, not the app repo.
+# Pairs with app-cd-gitops.yml, which writes the image digest into
+#   apps/<app>/overlays/<env>/kustomization.yaml  (images[].newName + images[].digest)
+# Argo CD itself (install, SSO, RBAC, AppProject) is cluster infrastructure: provision it with
+# Terraform/Helm in the infra repo, not from an app pipeline.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: <app>-<env>
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io   # deleting the Application deletes what it deployed
+spec:
+  project: <app>                     # a dedicated AppProject: allowed source repo + destination namespace only
+  source:
+    repoURL: https://github.com/<org>/<gitops-repo>.git
+    targetRevision: main
+    path: apps/<app>/overlays/<env>
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: <app>-<env>
+  syncPolicy:
+    automated:
+      prune: true                    # a resource removed from Git is removed from the cluster
+      selfHeal: true                 # a hand edit in the cluster is reverted to what Git says
+    syncOptions:
+      - PruneLast=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 2m
+  # Production: keep `automated` too. The gate is the pull request app-cd-gitops.yml opens on the
+  # GitOps repo — merging it is the rollout — so a second, manual "Sync" click adds no control.

@@ -1,0 +1,389 @@
+# App CD — container → Amazon ECR → GitOps repo → the cluster's GitOps controller → Kubernetes.
+# Installed by /app-cicd (Stage 3c, --target gitops). Kit and rationale: knowledge/templates/app-cicd/README.md
+#
+#   setup     which environment this run deploys to (branch / release tag / manual) and, for
+#             production, that the tagged commit is merged and passed CI. No AWS credentials.
+#   release   ONE job behind the GitHub Environment:
+#             reuse-or-build → Trivy gate → push → SBOM → write the digest into the GitOps repo
+#
+# For a cluster that ALREADY runs a GitOps controller — Argo CD or Flux; this file works with either,
+# because all it does is edit a Kustomize overlay. It is not a reason to add a controller: with none,
+# deploy from CI instead (README → Tool choices → Deploy, Kubernetes).
+#
+# This workflow never talks to a cluster. It holds no kubeconfig and no cluster role; it changes one
+# line in Git, and the controller (running inside the cluster) pulls the change. Promotion is
+# therefore a commit you can read, revert and audit:
+#   develop / staging → committed straight to the GitOps repo's default branch (the controller syncs)
+#   production        → a pull request on the GitOps repo; merging it IS the production rollout
+# Production uses its OWN GitOps repo and its OWN GitHub App (GITOPS_REPO, GITOPS_APP_* are set per
+# GitHub Environment), and that repo's default branch requires a reviewed PR with no bypass. One repo
+# or one App for every environment would let a develop run push to production directly — README →
+# GitHub setup, step 7.
+#
+# The image section is identical to app-cd-ecs.yml (why build and deploy share one job: see there).
+name: App CD (GitOps)
+
+on:
+  push:
+    branches: [develop, staging]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Non-production environment to deploy the selected ref to
+        type: choice
+        options: [develop, staging]
+
+permissions: {}
+
+# Per ref: a newer push replaces a run still QUEUED, but never cancels one that is running. The
+# release job additionally serialises everything that targets the same environment.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 35          # the production check may wait for App CI on the tagged commit
+    permissions:
+      contents: read             # compare the tagged commit with the release branch
+      actions: read              # find the required workflows' runs for that commit
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+    steps:
+      - name: Map the trigger to an environment
+        id: env
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$EVENT:$GITHUB_REF" in
+            push:refs/tags/v*)        env=production ;;
+            push:refs/heads/staging)  env=staging ;;
+            push:refs/heads/develop)  env=develop ;;
+            workflow_dispatch:*)      env="$INPUT_ENV" ;;
+            *) echo "::error::no environment is mapped to $EVENT on $GITHUB_REF"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$env" = production ]; then
+            echo "::error::production deploys come from a release tag, never from a manual run"; exit 1
+          fi
+          # The trigger's `v*` glob also matches `vendor-fix` or `v2-test`: only a release tag ships.
+          if [ "$env" = production ] && ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not a release tag (vMAJOR.MINOR.PATCH[-suffix]) — nothing deployed"; exit 1
+          fi
+          echo "environment=$env" >> "$GITHUB_OUTPUT"
+
+      # Who may push a tag is a repository setting (a tag ruleset), and Required reviewers on the
+      # production environment depend on the GitHub plan (private repos: Enterprise only). This check
+      # holds on every plan: production ships only a commit that is on the release branch AND passed
+      # the required workflows. Without it, any tag on any commit — an unmerged branch, a red build —
+      # goes to production.
+      - name: Production — the tagged commit is merged and passed CI
+        if: steps.env.outputs.environment == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}   # /app-cicd: the branch releases are tagged from
+          REQUIRED_WORKFLOWS: app-ci.yml secret-scan.yml                   # /app-cicd: the workflows behind the required checks
+        run: |
+          set -euo pipefail
+          # compare <branch>...<commit>: "behind" or "identical" = the commit is already on the branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_BRANCH...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) echo "$GITHUB_SHA is on $RELEASE_BRANCH" ;;
+            *) echo "::error::$GITHUB_SHA is not on $RELEASE_BRANCH (compare: $status) — tag a merged commit"; exit 1 ;;
+          esac
+          for wf in $REQUIRED_WORKFLOWS; do
+            # The tag usually arrives seconds after the merge: wait for that commit's run to finish
+            # (up to 30 min), but never accept a missing, cancelled or failed one.
+            for i in $(seq 1 60); do
+              runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$GITHUB_SHA&per_page=50" \
+                       --jq '[.workflow_runs[] | {status, conclusion}]')
+              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+                echo "$wf passed for $GITHUB_SHA"; continue 2
+              fi
+              if jq -e 'length > 0 and all(.[]; .status == "completed")' <<<"$runs" >/dev/null || \
+                 { [ "$i" -gt 10 ] && jq -e 'length == 0' <<<"$runs" >/dev/null; }; then
+                echo "::error::$wf has no successful run for $GITHUB_SHA ($(jq -c . <<<"$runs")) — production ships only commits that passed it"
+                exit 1
+              fi
+              sleep 30
+            done
+            echo "::error::$wf is still running for $GITHUB_SHA after 30 minutes"; exit 1
+          done
+
+  release:
+    name: release (${{ needs.setup.outputs.environment }})
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: ${{ needs.setup.outputs.environment }}
+    concurrency:
+      group: deploy-${{ github.workflow }}-${{ needs.setup.outputs.environment }}   # per workflow: a second CD workflow in the repo never replaces this one's pending deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write              # OIDC → AWS; no long-lived keys anywhere
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      GITOPS_REPO: ${{ vars.GITOPS_REPO }}                 # owner/name of the config repo
+      GITOPS_KUSTOMIZATION: ${{ vars.GITOPS_KUSTOMIZATION }} # e.g. apps/<app>/overlays/<env>/kustomization.yaml
+      GITOPS_IMAGE_NAME: ${{ vars.GITOPS_IMAGE_NAME }}     # the `images[].name` this app uses in that file
+      PLATFORM: linux/amd64        # /app-cicd: the nodes' CPU (linux/arm64 for Graviton node groups — then
+                                   # runs-on an arm64 runner); a multi-arch cluster needs both, built natively
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the environment is configured
+        id: cfg
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_DEPLOY_ROLE_NAME: ${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          GITOPS_APP_CLIENT_ID: ${{ vars.GITOPS_APP_CLIENT_ID }}
+          GITOPS_APP_PRIVATE_KEY: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in AWS_ACCOUNT_ID AWS_DEPLOY_ROLE_NAME AWS_REGION ECR_REPOSITORY GITOPS_REPO \
+                   GITOPS_KUSTOMIZATION GITOPS_IMAGE_NAME GITOPS_APP_CLIENT_ID GITOPS_APP_PRIVATE_KEY; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::GitHub Environment '$ENVIRONMENT' is missing: ${missing[*]} (README → Terraform → GitHub Environment)"
+            exit 1
+          fi
+          case "$GITOPS_REPO" in
+            */*) ;;
+            *) echo "::error::GITOPS_REPO must be owner/name, got '$GITOPS_REPO'"; exit 1 ;;
+          esac
+          echo "gitops_owner=${GITOPS_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "gitops_name=${GITOPS_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Reuse or build?
+        id: image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_SHA"    # the FULL SHA — reuse trusts the tag (see app-cd-ecs.yml)
+          err="$RUNNER_TEMP/describe-images.err"
+          if digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+                        --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' \
+                        --output text 2>"$err"); then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "ref=$REGISTRY/$ECR_REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+            echo "Reusing $ECR_REPOSITORY:$tag ($digest)"
+          elif grep -q ImageNotFoundException "$err"; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$REGISTRY/$ECR_REPOSITORY:$tag" >> "$GITHUB_OUTPUT"
+          else
+            cat "$err" >&2; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.image.outputs.build == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image (pushed only after it passes the scan)
+        if: steps.image.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          provenance: false
+          platforms: ${{ env.PLATFORM }}
+          tags: ${{ steps.image.outputs.ref }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          no-cache: true
+
+      - name: Scan the image for vulnerabilities (Trivy — fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # No Actions cache in a job holding AWS credentials, and a pinned binary (see app-cd-ecs.yml).
+          cache: false
+          version: v0.76.2
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+      # Separate on purpose: Trivy filters secrets by severity too, and most built-in secret rules
+      # are MEDIUM/LOW. Any secret in a layer blocks the release, whatever its rating.
+      - name: Scan the image for secrets baked into layers (Trivy — any severity)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: secret
+          exit-code: '1'
+          format: table
+          skip-setup-trivy: true
+          cache: false
+
+      - name: Push the image
+        id: push
+        if: steps.image.outputs.build == 'true'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+          TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Another environment's run for the same commit may have pushed this tag meanwhile; a re-run
+          # takes the reuse path and re-scans that image (see app-cd-ecs.yml).
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "::error::$ECR_REPOSITORY:$TAG was pushed by another run meanwhile — re-run this job to reuse and re-scan it"
+            exit 1
+          fi
+          docker push "$REF"
+          digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+                     --image-ids imageTag="$TAG" --query 'imageDetails[0].imageDigest' --output text)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Pin the release to a digest
+        id: pinned
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REF: ${{ steps.image.outputs.ref }}
+          PUSHED: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PUSHED" ]; then image="$REGISTRY/$ECR_REPOSITORY@$PUSHED"; else image="$REF"; fi
+          {
+            echo "image=$image"
+            echo "name=${image%@*}"
+            echo "digest=${image##*@}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: SBOM of the released image (Syft)
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ${{ steps.pinned.outputs.image }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-image.spdx.json
+          artifact-name: sbom-${{ needs.setup.outputs.environment }}-${{ steps.image.outputs.tag }}.spdx.json
+          upload-release-assets: false
+
+      # A GitHub App installed on the GitOps repo ONLY, with Contents + Pull requests write. The token
+      # is minted per run and expires within the hour — no PAT, no deploy key with a lifetime.
+      - name: Mint a token for the GitOps repo
+        id: gitops-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GITOPS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: ${{ steps.cfg.outputs.gitops_owner }}
+          repositories: ${{ steps.cfg.outputs.gitops_name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Check out the GitOps repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.GITOPS_REPO }}
+          token: ${{ steps.gitops-token.outputs.token }}
+          path: gitops
+          persist-credentials: false
+
+      - name: Write the new digest and publish it
+        id: publish
+        working-directory: gitops
+        env:
+          GH_TOKEN: ${{ steps.gitops-token.outputs.token }}
+          NEW_NAME: ${{ steps.pinned.outputs.name }}
+          DIGEST: ${{ steps.pinned.outputs.digest }}
+          TAG: ${{ steps.image.outputs.tag }}
+          SOURCE: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test -f "$GITOPS_KUSTOMIZATION" || { echo "::error::$GITOPS_KUSTOMIZATION not found in $GITOPS_REPO"; exit 1; }
+          n=$(yq "[.images[] | select(.name == strenv(GITOPS_IMAGE_NAME))] | length" "$GITOPS_KUSTOMIZATION")
+          if [ "$n" != 1 ]; then
+            echo "::error::expected exactly one images[] entry named '$GITOPS_IMAGE_NAME' in $GITOPS_KUSTOMIZATION, found $n"
+            exit 1
+          fi
+          # newName + digest, never newTag: the cluster then runs exactly the bytes Trivy passed.
+          set_image='(.images[] | select(.name == strenv(GITOPS_IMAGE_NAME)))
+                       |= (.newName = strenv(NEW_NAME) | .digest = strenv(DIGEST) | del(.newTag))'
+          yq -i "$set_image" "$GITOPS_KUSTOMIZATION"
+          if git diff --quiet; then
+            echo "Already at $DIGEST — nothing to publish"; echo "mode=noop" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+
+          git config user.name  "app-cicd[bot]"
+          git config user.email "app-cicd@users.noreply.github.com"
+          msg="deploy($ENVIRONMENT): $SOURCE@${TAG::12}"
+          git commit -am "$msg" -m "image digest $DIGEST"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+
+          if [ "$ENVIRONMENT" = production ]; then
+            branch="deploy/production/${SOURCE##*/}-${TAG::12}"
+            # The branch belongs to this bot and to this one promotion, so a re-run may overwrite it:
+            # without --force a re-run (after a failed `gh pr create`, or of an older release) is
+            # rejected as non-fast-forward. An open PR for it is reused, not duplicated.
+            git -c http.extraheader="$auth" push --force origin "HEAD:refs/heads/$branch"
+            url=$(gh pr list --repo "$GITOPS_REPO" --head "$branch" --state open --json url --jq '.[0].url // empty')
+            if [ -z "$url" ]; then
+              url=$(gh pr create --repo "$GITOPS_REPO" --head "$branch" --title "$msg" \
+                      --body "Promotes \`$SOURCE@$TAG\` (\`$DIGEST\`) to production. Merging this PR is the rollout.")
+            fi
+            { echo "mode=pr"; echo "url=$url"; } >> "$GITHUB_OUTPUT"
+          else
+            # Other app repos push here too: rebase and retry instead of failing on a lost race.
+            for attempt in 1 2 3; do
+              if git -c http.extraheader="$auth" push origin HEAD; then break; fi
+              [ "$attempt" = 3 ] && { echo "::error::push to $GITOPS_REPO failed 3 times"; exit 1; }
+              git -c http.extraheader="$auth" pull --rebase origin "$(git rev-parse --abbrev-ref HEAD)"
+            done
+            echo "mode=commit" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deployment summary
+        if: always()
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          REUSED: ${{ steps.image.outputs.build == 'false' }}
+          DIGEST: ${{ steps.pinned.outputs.digest }}
+          MODE: ${{ steps.publish.outputs.mode }}
+          PR_URL: ${{ steps.publish.outputs.url }}
+          STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## Release → \`$ENVIRONMENT\` — $STATUS"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Image | \`$ECR_REPOSITORY:$TAG\` (reused: $REUSED) |"
+            echo "| Digest | \`$DIGEST\` |"
+            echo "| GitOps | \`$GITOPS_REPO\` → \`$GITOPS_KUSTOMIZATION\` (${MODE:-not reached}) |"
+            [ -n "$PR_URL" ] && echo "| Promotion PR | $PR_URL |"
+            echo
+            echo "The cluster's controller applies the change — watch it with \`argocd app get <app>\`"
+            echo "(Argo CD) or \`flux get kustomizations\` (Flux)."
+            echo
+            echo "### Rollback"
+            echo
+            echo "\`git revert\` the deploy commit in \`$GITOPS_REPO\` (production: revert the merged PR)."
+            echo "The controller syncs the previous digest back. Do not roll back in the cluster by hand —"
+            echo "the controller reconciles the cluster back to Git and undoes it."
+          } >> "$GITHUB_STEP_SUMMARY"

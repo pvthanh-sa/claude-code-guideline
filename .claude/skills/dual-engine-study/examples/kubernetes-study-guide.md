@@ -67,8 +67,8 @@ Not used on purpose: Video Overview, Infographic, Mind Map, Reports, Slide Deck,
    - The API server is unreachable for 10 minutes: what keeps serving user traffic, and what can no longer change?
    - A worker node is switched off while it runs one replica of a Deployment and one Pod of a DaemonSet.
    - A new node joins the cluster.
-6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-7. **Analogy** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+7. **Analogy** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    ANALOGY: the Kubernetes control loop. Then stress-test the "K8s Company" analogy in my docs (Theory section II): where does it break?
    ```
@@ -93,7 +93,7 @@ INTERVIEW: the declarative model and controllers versus imperative scripts; why 
    ```
    Module: The control loop (Theory sections II–IV; Lab 3 Overview).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -102,7 +102,7 @@ INTERVIEW: the declarative model and controllers versus imperative scripts; why 
    Front: a situation or "what happens if ...". Back: the causal chain in 2–4 steps (A → B → C), naming the component at each step.
    Never make a definition card ("What is X?", "X is ...").
    ```
-4. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+4. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module 1, the control loop. First, in one minute, follow one kubectl apply of a Deployment, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```
@@ -110,63 +110,62 @@ INTERVIEW: the declarative model and controllers versus imperative scripts; why 
 
 ### Module 2: Service networking inside the cluster
 
-**Goal:** you can trace a Pod → Service → Pod call and name the node where each address change happens; you can explain why a not-ready Pod gets no traffic but keeps running; you can say how EKS networking differs from your on-prem lab.
+**Goal:** you can explain how one Pod reaches another by a Service name: who turns the name into the Service IP, who picks one ready Pod, and who keeps that list up to date; you can say what the caller sees when DNS, a selector or a readiness probe is wrong; you can say what stays the same on EKS.
 
-**Model:** A Service is a stable name and a virtual IP. CoreDNS turns the name into the IP. kube-proxy's rules on the sending node turn that IP into one Pod IP from the Service's endpoints. Readiness decides which Pods are in that list.
+**Model:** Pods come and go, and each new Pod gets a new IP. A Service gives a set of Pods one stable name and one virtual IP, and picks its Pods by their labels (the selector). CoreDNS turns the name into the Service IP. The EndpointSlice controller keeps the list of selected Pods that are ready, and kube-proxy, on every node, forwards traffic for the Service IP to one Pod on that list. The kubelet's readiness probe decides who is on the list.
 
-**Why these steps:** This module is a path, so tracing one call hop by hop, and naming where each address changes, is the core. Your docs describe selectors, endpoints and readiness well, so `DIAGNOSE` has solid ground here. On EKS the Pod network works differently from your Calico lab, so `CONTEXT` comes first in Gemini; `INCIDENT` then tests the same mechanisms on a busy cluster.
+**Black boxes:** how kube-proxy rewrites packets (NAT, iptables, conntrack) and how packets cross between nodes (Calico on-prem, the VPC CNI on EKS). Lab 3 Overview walks through them, packet by packet; that is certification-level detail, so it is not ticked here. Say "kube-proxy forwards it to a ready Pod" and move on.
+
+**Why these steps:** This module is a path with two lookups: the name becomes an IP (DNS), then the IP becomes one ready Pod (the Service's list). Drawing it and tracing one call, naming who keeps each lookup up to date, are the core. Your docs describe selectors, endpoints and readiness well, so `DIAGNOSE` has solid ground. Gemini's `CONTEXT` says what stays the same on EKS and what differs, and `INCIDENT` tests the readiness link during a real deployment.
 
 **Before you start:**
-- In NotebookLM, tick only `kubernetes-theory.md` (V parts 1–4, IX), `lab-3-overview.md`, `lab-1-app-network-architecture.md`.
-- Open these diagrams from your docs in VS Code's Markdown preview (Ctrl+Shift+V): Theory V *1. NodePort* and *2. ClusterIP*; Lab 3 Overview *How a request travels*; Lab 1 network doc *CoreDNS Architecture* and *Layer 4 (Transport) - kube-proxy*.
+- In NotebookLM, tick only `kubernetes-theory.md` (V parts 1–4, IX) and `lab-1-app-network-architecture.md`.
+- Open these diagrams from your docs in VS Code's Markdown preview (Ctrl+Shift+V): Theory V *2. ClusterIP*; Lab 1 network doc *CoreDNS Architecture* and *Layer 4 (Transport) - kube-proxy*.
 
 #### Learn
 
-1. **Sketch** (paper, 2 minutes): a call from the frontend Pod to `ecommerce-backend`: how the name becomes an IP, and the IP becomes a Pod. Wrong is fine.
+1. **Sketch** (paper, 2 minutes): in the Lab 1 app, the users Pod calls `auth-service`: how the name becomes an IP, and the IP becomes one Pod. Wrong is fine.
 2. **Listen** (NotebookLM → Studio → Audio Overview: Deep Dive, English, Short): paste this into *What should the AI hosts focus on*, then play it with the diagrams open:
    ```
-   Explain how one Pod reaches another through a Service: the DNS lookup through CoreDNS, the ClusterIP, the rules kube-proxy writes on the sending node, the endpoints list, and how readiness probes add Pods to it and remove them. Use the on-prem lab's frontend → backend → MySQL calls as the running example, including where DNAT and SNAT happen and why.
+   Explain, at the level of who does what, how one Pod reaches another through a Service: CoreDNS turns the name into the Service IP, the EndpointSlice controller lists the ready Pods that match the selector, and kube-proxy forwards the Service IP to one of them. Example: the Lab 1 users → auth-service call; then one auth Pod fails its readiness probe. Leave out packet rewriting and tunnels.
    ```
-3. **Redraw** (paper): close everything and redraw the Pod → Service → Pod path, marking the node where each address changes. Then open Lab 3 Overview *How a request travels* and mark the differences in red.
+3. **Redraw** (paper): close everything and redraw the call users Pod → CoreDNS → Service → one auth Pod, writing next to each step who keeps it up to date (CoreDNS, the EndpointSlice controller, kube-proxy, the kubelet's readiness probe). Then open Lab 1 network doc *CoreDNS Architecture* and *Layer 4 (Transport) - kube-proxy* and mark the differences in red.
 4. **Trace** (NotebookLM chat): send this, then answer each question it asks in your own words, one reply per question. The step is done when it sums up the whole chain as numbered steps and lists the links you missed:
    ```
-   SCOPE: Module 2, Service networking (Theory section V parts 1–4 and IX; Lab 3 Overview; the Lab 1 network doc).
-   TRACE: On the on-prem cluster (lab-3-overview), the frontend Pod's nginx forwards /api/products to http://ecommerce-backend:8080, and the backend then queries MySQL. Make me name every address change and the node where it happens.
+   SCOPE: Module 2, Service networking (Theory section V parts 1–4 and IX; the Lab 1 network doc).
+   TRACE: In the Lab 1 app, the users Pod calls auth-service to check a password. Make me name who turns the name into an IP, who picks the auth Pod, and who keeps that list up to date. Then one auth Pod starts failing its readiness probe.
    ```
 5. **Predict** (NotebookLM chat): send `PREDICT:` followed by one of these, answer the four questions it asks, read its scoring, then send the next one. Do the three you are least sure of:
-   - kube-proxy stops on one node.
    - Every CoreDNS Pod is down.
    - A Service's selector has a typo in one label.
-   - The readiness probe starts failing on one of the two backend Pods.
-   - A request enters a NodePort on a node that does not run the target Pod (`externalTrafficPolicy: Cluster`): what source IP does the Pod see, and why?
+   - The readiness probe starts failing on one of the two auth Pods.
+   - A rollout replaces every auth Pod, so every Pod IP changes: why do the callers keep working?
+   - The Service's `targetPort` does not match the port the container listens on.
 6. **Diagnose** (NotebookLM chat): send `DIAGNOSE Service networking` and investigate from the first symptom.
-7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-8. **Current practice** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+8. **Current practice** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
-   CONTEXT: kube-proxy modes (iptables, IPVS, nftables) and eBPF-based replacements such as Cilium; and how the Amazon VPC CNI gives Pods VPC IP addresses, compared with Calico IPIP in my on-prem lab.
+   CONTEXT: Service networking on EKS: what stays the same as in my on-prem lab (Services, CoreDNS, readiness), and what differs because Pods get their IP addresses from the VPC (Amazon VPC CNI). Keep it to what changes for me as an operator.
    ```
 9. **Incident** (Gemini, same chat): send:
    ```
-   INCIDENT: intermittent timeouts between services on a busy EKS cluster.
+   INCIDENT: after every deployment of the auth service on EKS, some logins fail for about a minute, although all auth Pods show Running.
    ```
 10. **Save** (Gemini): send `DEBRIEF`. Copy its mistakes into `Weak links`. For each fact it suggests, open the link, find the quoted sentence, and only then copy the fact into `For Gemini & docs`.
 
-**Optional, in the same Gemini chat** (`DESIGN`, `INTERVIEW`):
+**Optional, in the same Gemini chat** (`INTERVIEW`):
 ```
-DESIGN: service-to-service traffic for 40 microservices that need mTLS, retries and per-service metrics: is a service mesh worth it?
-```
-```
-INTERVIEW: service discovery through DNS versus environment variables; ClusterIP versus headless Services for a database; why a Pod's own IP is never used as a stable address.
+INTERVIEW: service discovery through DNS versus environment variables; why a Pod's own IP is never used as a stable address; why a Service sends no traffic to a Pod that is Running but not Ready.
 ```
 
 #### Review: the day after, about a week later, about a month later
 
-1. **Redraw** (paper): on a blank page, redraw the Pod → Service → Pod path, marking the node where each address changes. Compare with Lab 3 Overview *How a request travels*; each miss becomes a `Weak links` line.
+1. **Redraw** (paper): on a blank page, redraw the call users Pod → CoreDNS → Service → one auth Pod, with who keeps each step up to date. Compare with Lab 1 network doc *CoreDNS Architecture* and *Layer 4 (Transport) - kube-proxy*; each miss becomes a `Weak links` line.
 2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
-   Module: Service networking (Theory section V parts 1–4 and IX; Lab 3 Overview; the Lab 1 network doc).
+   Module: Service networking (Theory section V parts 1–4 and IX; the Lab 1 network doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -176,21 +175,23 @@ INTERVIEW: service discovery through DNS versus environment variables; ClusterIP
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–2` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–2`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
-   Review of Module 2, Service networking. First, in one minute, follow one call from the frontend Pod to ecommerce-backend, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
+   Review of Module 2, Service networking. First, in one minute, follow one call from the users Pod to auth-service, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```
    Listen the same day (on the phone is fine), never in the days just before the next review. When a host asks a question, pause and answer aloud, then play on. At the end, say the whole chain aloud once, with these links in it. Listening earns no ✓: only the next review's cards do.
 
 ### Module 3: The edge, getting traffic into the cluster
 
-**Goal:** you can draw the three edges side by side and point to where each one loses the client IP; you can say which failures stop new configuration and which stop traffic; you can say what a Gateway API migration changes.
+**Goal:** you can draw the three edges side by side, with who forwards and who configures each hop; you can say which failures stop new configuration and which stop traffic; you can say what a Gateway API migration changes.
 
 **Model:** Something outside the cluster must forward traffic to something inside it. There are two designs:
 - a cloud load balancer sends straight to Pod IPs (AWS Load Balancer Controller);
 - your own proxy sends to a NodePort, and a controller inside the cluster routes from there.
 
 In both, the component that **configures** the path is not a hop **on** the path.
+
+**Black boxes:** how addresses are rewritten on the way in (NAT, and where the client IP is lost) and how packets cross between nodes. Lab 3 Overview and step 05 walk through them; that is certification-level detail. Say "the node passes it to the ingress Pod" and move on.
 
 **Why these steps:** The lesson is the comparison of three designs, so you draw them side by side and trace the same request through two labs. Your docs predate the retirement of ingress-nginx, so `CONTEXT` (Gateway API) is essential, and 502 errors from the ALB during deployments are the most common edge `INCIDENT` on EKS.
 
@@ -205,11 +206,11 @@ In both, the component that **configures** the path is not a hop **on** the path
    ```
    Compare how a user request enters the cluster in the three labs: Lab 1 (ALB managed by the AWS Load Balancer Controller, sending to Pod IPs), Lab 2 (a hand-made ALB in front of ingress-nginx on a NodePort) and Lab 3 (an external nginx in front of ingress-nginx on a NodePort). For each, name every hop and who configures it.
    ```
-3. **Redraw** (paper): close everything and redraw the three edges side by side, marking who configures each hop and where each one loses the client IP. Then open Theory V *Why on-prem uses NodePort but cloud uses LoadBalancer* and mark the differences in red.
+3. **Redraw** (paper): close everything and redraw the three edges side by side, marking who forwards and who configures each hop. Then open Theory V *Why on-prem uses NodePort but cloud uses LoadBalancer* and mark the differences in red.
 4. **Trace** (NotebookLM chat): send this, then answer each question it asks in your own words, one reply per question. The step is done when it sums up the whole chain as numbered steps and lists the links you missed:
    ```
    SCOPE: Module 3, The edge (Theory section V part 5; Labs 1, 2 and 3).
-   TRACE: One user request to the app, first on EKS (Lab 1), then on-prem (Lab 3), from the browser to a backend Pod. For each hop make me name who forwards it, the source and destination after the hop, and who configured that hop.
+   TRACE: One user request to the app, first on EKS (Lab 1), then on-prem (Lab 3), from the browser to a backend Pod. For each hop make me name who forwards it and who configured that hop.
    ```
 5. **Predict** (NotebookLM chat): send `PREDICT:` followed by one of these, answer the four questions it asks, read its scoring, then send the next one. Do the three you are least sure of:
    - The AWS Load Balancer Controller Pod crashes: does traffic through the existing ALB stop?
@@ -217,8 +218,8 @@ In both, the component that **configures** the path is not a hop **on** the path
    - An Ingress is created without a matching ingress class.
    - The on-prem nginx-lb still lists a node that has been switched off.
    - On EKS, a backend Pod fails its readiness probe while it is an ALB target.
-6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-7. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+7. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    INCIDENT: users get 502 errors from the ALB for about 30 seconds during every deployment on EKS.
    ```
@@ -238,12 +239,12 @@ INTERVIEW: why on-prem uses NodePort while cloud uses LoadBalancer; why a Cluste
 
 #### Review: the day after, about a week later, about a month later
 
-1. **Redraw** (paper): on a blank page, redraw the three edges side by side, marking who configures each hop and where each one loses the client IP. Compare with Theory V *Why on-prem uses NodePort but cloud uses LoadBalancer*; each miss becomes a `Weak links` line.
+1. **Redraw** (paper): on a blank page, redraw the three edges side by side, marking who forwards and who configures each hop. Compare with Theory V *Why on-prem uses NodePort but cloud uses LoadBalancer*; each miss becomes a `Weak links` line.
 2. **Quiz** (NotebookLM → Studio → Quiz): Number of Questions **Standard**; Level of Difficulty **Hard**; Include Images **Text Only**; Question Types **Short Answer**, **Multiple Select** and **Multiple Choice** (not *Fill in the Blank*: it tests terms); language **English**; Sources: this module's files. Paste this into *What should the topic be?* (don't click the suggestion chips). Write each Short Answer in full before looking, and click **Explain** on every wrong answer:
    ```
    Module: The edge (Theory section V part 5; Labs 1, 2 and 3).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -253,7 +254,7 @@ INTERVIEW: why on-prem uses NodePort while cloud uses LoadBalancer; why a Cluste
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–3` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–3`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module 3, the edge. First, in one minute, follow one request from the browser to a backend Pod, on EKS and on-prem, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```
@@ -294,8 +295,8 @@ INTERVIEW: why on-prem uses NodePort while cloud uses LoadBalancer; why a Cluste
    - Someone deletes a PVC whose StorageClass has `reclaimPolicy: Delete`.
    - The NFS server reboots while MySQL is writing.
    - The MySQL StatefulSet is scaled from 1 to 3 replicas, expecting a replicated database.
-6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-7. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+7. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    INCIDENT: after a node failure on EKS, the replacement database Pod has been stuck in ContainerCreating for 10 minutes.
    ```
@@ -320,7 +321,7 @@ INTERVIEW: a database in a StatefulSet versus a managed database; EBS versus EFS
    ```
    Module: State (Theory sections VI–VII; Lab 3 step 08; the Lab 1 network doc; the misconfigurations doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -330,7 +331,7 @@ INTERVIEW: a database in a StatefulSet versus a managed database; EBS versus EFS
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–4` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–4`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module 4, state. First, in one minute, follow the database's data from the StatefulSet to the disk, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```
@@ -372,8 +373,8 @@ INTERVIEW: a database in a StatefulSet versus a managed database; EBS versus EFS
    - New Pods spike their CPU while starting up.
    - A Pod requests more memory than any node offers after the kubelet's reservations.
 6. **Diagnose** (NotebookLM chat): send `DIAGNOSE health and scaling` and investigate from the first symptom.
-7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-8. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+7. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+8. **Incident** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    INCIDENT: during a flash sale the HPA scales the backend out, but the error rate stays high for 5 minutes before the system recovers.
    ```
@@ -398,7 +399,7 @@ INTERVIEW: liveness versus readiness when a dependency fails; Cluster Autoscaler
    ```
    Module: Health and scaling (Theory sections VIII–X; the Karpenter doc; the misconfigurations doc; Lab 3 step 07).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -408,7 +409,7 @@ INTERVIEW: liveness versus readiness when a dependency fails; Cluster Autoscaler
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–5` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–5`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module 5, health and scaling. First, in one minute, follow a traffic spike from more Pods to a new node and back, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```
@@ -447,8 +448,8 @@ INTERVIEW: liveness versus readiness when a dependency fails; Cluster Autoscaler
    - A new IAM user has AdministratorAccess in AWS but no access entry.
    - Pods get AWS permissions from the node's instance role instead of IRSA.
    - An app's database password is stored only as a base64 Kubernetes Secret in Git.
-6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints. Its *Later* list needs nothing now: those topics have their own modules.
-7. **Analogy** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line), then send the card and this prompt **in one message**, so Gemini starts with this step and stays in this module:
+6. **Save** (NotebookLM): send `DEBRIEF`. Copy its mistakes into `Weak links` and its open questions into `For Gemini & docs`; keep the handover card it prints: it goes with the next step's prompt. Its *Later* list needs nothing now: those topics have their own modules.
+7. **Analogy** (Gemini: a new chat in your Gem): write *Model in one sentence* on the handover card from memory, in your own words (rough is fine: Gemini judges it in one line). Then paste the card, paste this prompt under it, and send both **as one message**, so Gemini starts with this step and stays in this module:
    ```
    ANALOGY: IAM, access entries, Kubernetes RBAC and IRSA as one identity system.
    ```
@@ -476,7 +477,7 @@ INTERVIEW: IRSA versus the node instance role; External Secrets with AWS Secrets
    ```
    Module: Identity and access on EKS (Lab 1; the Karpenter doc; the misconfigurations doc).
    Every question must be a scenario in a running cluster: a symptom or a change, and the answer is the cause, the next diagnostic step, or the predicted effect. Wrong options must be plausible misdiagnoses, not obviously wrong answers.
-   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask me to recall IPs, names or ports.
+   Never ask what something is, what it stands for, its default value, or which command or flag does something. Never ask about IPs, ports, names, packet rewriting or library internals.
    ```
 3. **Weak links** (NotebookLM → Studio → Flashcards: Standard, Hard, Text Only, English): paste this with all your `Weak links` lines. Then: right → add a ✓; wrong → remove its ✓s; three ✓ → delete the line.
    ```
@@ -486,7 +487,7 @@ INTERVIEW: IRSA versus the node instance role; External Secrets with AWS Secrets
    Never make a definition card ("What is X?", "X is ...").
    ```
 4. **Mix**: one drill across the modules learned so far: NotebookLM `CHAOS: Modules 1–6` with those modules' files ticked, or Gemini `INCIDENT: any of Modules 1–6`. Alternate between them.
-5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste your `Weak links` lines under it, the ones you missed today and the `!` ones first, in case the hosts do not get through them all. All of them is fine if the box takes them; if it stops you (a 2025 report says 500 characters), keep today's misses, a few words each.
+5. **Listen back** (optional; NotebookLM → Studio → Audio Overview), after the other review steps: Format **Deep Dive**; Choose language **English**; Length **Short** for up to three lines, **Default** for more; Sources: this module's files, plus the files of every earlier module your lines come from. Paste this into *What should the AI hosts focus on in this episode?* (don't click the suggestion chips), then paste all your `Weak links` lines under it.
    ```
    Review of Module 6, identity on EKS. First, in one minute, follow the controller Pod calling AWS, then a new IAM user running kubectl, one sentence per hop. Then, for each weak link below: ask it as a what-if and say "pause and answer"; then the causal chain, the usual wrong belief and why it fails, and one case that turns out differently. Weak links:
    ```

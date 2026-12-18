@@ -105,6 +105,19 @@ ansible-playbook site.yml --limit <group> \
   -e "<var>=$(terraform -chdir=<env-dir> output -raw <output>)" --check --diff
 ```
 
+### 4.2 Delivery (application repos)
+<!-- Only when spec §8.2 lists app repos / the env has github-deploy.tf; delete otherwise. -->
+Terraform creates each app repo's deploy identity; the repo's pipeline (Stage 3c) uses it.
+
+| App repo | Target | Deploy role · trust | May touch | GitHub Environment |
+|----------|--------|---------------------|-----------|--------------------|
+| `<org/api>` | ECS (CodeDeploy b/g) | `<role>` · `repo:<org/api>:environment:<env>` | ECR repo, task family, service, deployment group | `<env>` |
+| `<org/web>` | S3 + CloudFront | `<role>` · `repo:<org/web>:environment:<env>` | bucket objects, invalidations | `<env>` |
+
+**The Terraform → GitHub seam.** `terraform output -json app_deploy_contract` holds each repo's
+non-sensitive variables; Stage 3c loads them into the repo's GitHub Environment (`gh variable set
+--env-file`). The account ID and secret ARNs are set as Environment secrets, separately.
+
 ## 5. Network
 - **VPC CIDR:** <10.x.0.0/16> · **AZs:** <…>
 - **Subnets:** public (<which>), private (<which>)

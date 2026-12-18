@@ -1,0 +1,671 @@
+# App CD — container → Amazon ECR → Amazon ECS.
+# Installed by /app-cicd (Stage 3c, --target ecs). Kit and rationale: knowledge/templates/app-cicd/README.md
+#
+#   setup     which environment this run deploys to (branch / release tag / manual) and, for
+#             production, that the tagged commit is merged and passed CI. No AWS credentials.
+#   release   ONE job behind the GitHub Environment:
+#             reuse-or-build → Trivy gate → push → SBOM → task definition (image by digest +
+#             deploy/ecs/<env>.env|.secrets) → migration (optional one-off task) → deploy →
+#             smoke check (optional) → summary + notification (optional)
+#
+# Build and deploy share one job on purpose:
+#   - an environment with Required reviewers asks once PER JOB, so separate build and deploy jobs
+#     would ask for the production approval twice;
+#   - the ECR URI contains the account ID, which is a secret here, and GitHub silently drops any job
+#     output that contains a secret. Inside one job the URI never has to cross a job boundary.
+#
+# The deployment STYLE belongs to the ECS service (Terraform), not to this file. The deploy action
+# reads the service and does the right thing:
+#   CODE_DEPLOY controller (custom-infrastructure `ecs` + `codedeploy` modules) → CodeDeploy blue/green
+#   ECS controller, rolling or native BLUE_GREEN strategy                       → UpdateService
+#
+# Infrastructure values arrive as GitHub Environment variables, copied from `terraform output`
+# (README → "Terraform → GitHub Environment"). This workflow creates no AWS resource.
+name: App CD (ECS)
+
+on:
+  push:
+    branches: [develop, staging]   # each maps to an environment in `setup`
+    tags: ['v*']                   # → production; `setup` admits only vMAJOR.MINOR.PATCH[-suffix]
+  workflow_dispatch:               # non-production only (rules/cicd.md)
+    inputs:
+      environment:
+        description: Non-production environment to deploy the selected ref to
+        type: choice
+        options: [develop, staging]
+
+permissions: {}
+
+# Per ref: a newer push replaces a run still QUEUED, but never cancels one that is running. The
+# release job additionally serialises everything that targets the same environment.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 35          # the production check may wait for App CI on the tagged commit
+    permissions:
+      contents: read             # compare the tagged commit with the release branch
+      actions: read              # find the required workflows' runs for that commit
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+    steps:
+      - name: Map the trigger to an environment
+        id: env
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$EVENT:$GITHUB_REF" in
+            push:refs/tags/v*)        env=production ;;
+            push:refs/heads/staging)  env=staging ;;
+            push:refs/heads/develop)  env=develop ;;
+            workflow_dispatch:*)      env="$INPUT_ENV" ;;
+            *) echo "::error::no environment is mapped to $EVENT on $GITHUB_REF"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$env" = production ]; then
+            echo "::error::production deploys come from a release tag, never from a manual run"; exit 1
+          fi
+          # The trigger's `v*` glob also matches `vendor-fix` or `v2-test`: only a release tag ships.
+          if [ "$env" = production ] && ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not a release tag (vMAJOR.MINOR.PATCH[-suffix]) — nothing deployed"; exit 1
+          fi
+          echo "environment=$env" >> "$GITHUB_OUTPUT"
+
+      # Who may push a tag is a repository setting (a tag ruleset), and Required reviewers on the
+      # production environment depend on the GitHub plan (private repos: Enterprise only). This check
+      # holds on every plan: production ships only a commit that is on the release branch AND passed
+      # the required workflows. Without it, any tag on any commit — an unmerged branch, a red build —
+      # goes to production.
+      - name: Production — the tagged commit is merged and passed CI
+        if: steps.env.outputs.environment == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}   # /app-cicd: the branch releases are tagged from
+          REQUIRED_WORKFLOWS: app-ci.yml secret-scan.yml                   # /app-cicd: the workflows behind the required checks
+        run: |
+          set -euo pipefail
+          # compare <branch>...<commit>: "behind" or "identical" = the commit is already on the branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_BRANCH...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) echo "$GITHUB_SHA is on $RELEASE_BRANCH" ;;
+            *) echo "::error::$GITHUB_SHA is not on $RELEASE_BRANCH (compare: $status) — tag a merged commit"; exit 1 ;;
+          esac
+          for wf in $REQUIRED_WORKFLOWS; do
+            # The tag usually arrives seconds after the merge: wait for that commit's run to finish
+            # (up to 30 min), but never accept a missing, cancelled or failed one.
+            for i in $(seq 1 60); do
+              runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$GITHUB_SHA&per_page=50" \
+                       --jq '[.workflow_runs[] | {status, conclusion}]')
+              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+                echo "$wf passed for $GITHUB_SHA"; continue 2
+              fi
+              if jq -e 'length > 0 and all(.[]; .status == "completed")' <<<"$runs" >/dev/null || \
+                 { [ "$i" -gt 10 ] && jq -e 'length == 0' <<<"$runs" >/dev/null; }; then
+                echo "::error::$wf has no successful run for $GITHUB_SHA ($(jq -c . <<<"$runs")) — production ships only commits that passed it"
+                exit 1
+              fi
+              sleep 30
+            done
+            echo "::error::$wf is still running for $GITHUB_SHA after 30 minutes"; exit 1
+          done
+
+  release:
+    name: release (${{ needs.setup.outputs.environment }})
+    needs: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 90           # build + scans + DEPLOY_WAIT_MINUTES must fit inside this
+    environment: ${{ needs.setup.outputs.environment }}
+    concurrency:
+      # Per workflow AND environment: a repo with two CD workflows (a service and its static front
+      # end) must not have one's pending deploy replaced by the other's.
+      group: deploy-${{ github.workflow }}-${{ needs.setup.outputs.environment }}
+      cancel-in-progress: false    # never cut a deployment off half-way
+    permissions:
+      contents: read
+      id-token: write              # OIDC → AWS; no long-lived keys anywhere
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      ECS_CLUSTER: ${{ vars.ECS_CLUSTER }}
+      ECS_SERVICE: ${{ vars.ECS_SERVICE }}
+      ECS_TASK_FAMILY: ${{ vars.ECS_TASK_FAMILY }}
+      CONTAINER_NAME: ${{ vars.CONTAINER_NAME }}
+      CONTAINER_PORT: ${{ vars.CONTAINER_PORT }}
+      CODEDEPLOY_APPLICATION: ${{ vars.CODEDEPLOY_APPLICATION }}
+      CODEDEPLOY_DEPLOYMENT_GROUP: ${{ vars.CODEDEPLOY_DEPLOYMENT_GROUP }}
+      # Fitted by /app-cicd. These are code, not per-environment configuration: reviewed in the PR.
+      PLATFORM: linux/amd64          # linux/arm64 when the ecs module's cpu_architecture = "ARM64" — and then
+                                     # runs-on an arm64 runner (ubuntu-24.04-arm where the plan offers it)
+      MIGRATE_COMMAND: ''            # JSON array run as a one-off task of the new revision before the deploy,
+                                     # e.g. ["npm","run","migrate"]; '' = this service has no migrations
+      MIGRATE_TIMEOUT_MINUTES: '20'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the environment is configured
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_DEPLOY_ROLE_NAME: ${{ vars.AWS_DEPLOY_ROLE_NAME }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in AWS_ACCOUNT_ID AWS_DEPLOY_ROLE_NAME AWS_REGION ECR_REPOSITORY ECS_CLUSTER \
+                   ECS_SERVICE ECS_TASK_FAMILY CONTAINER_NAME CONTAINER_PORT; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::GitHub Environment '$ENVIRONMENT' is missing: ${missing[*]} (README → Terraform → GitHub Environment)"
+            exit 1
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Check the service and its deployment controller
+        # Before anything is built: a CODE_DEPLOY service with no CodeDeploy names would otherwise
+        # fail only at the very end, after an image was pushed and a revision registered — the deploy
+        # action silently falls back to console-style names the module library never creates.
+        id: svc
+        run: |
+          set -euo pipefail
+          json=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" --output json)
+          if [ "$(jq '.services | length' <<<"$json")" != 1 ]; then
+            echo "::error::service '$ECS_SERVICE' not found in cluster '$ECS_CLUSTER': $(jq -c .failures <<<"$json")"
+            exit 1
+          fi
+          jq '.services[0]' <<<"$json" > "$RUNNER_TEMP/service.json"   # network config for the migration task
+          controller=$(jq -r '.services[0].deploymentController.type // "ECS"' <<<"$json")
+          current=$(jq -r '.services[0].taskDefinition' <<<"$json")
+          # The image must match the CPU the tasks run on — an amd64 image on ARM64 Fargate fails at
+          # task start with "exec format error", after the deploy has already begun.
+          arch=$(aws ecs describe-task-definition --task-definition "$ECS_TASK_FAMILY" \
+                   --query 'taskDefinition.runtimePlatform.cpuArchitecture' --output text)
+          case "$arch" in ARM64) want=linux/arm64 ;; *) want=linux/amd64 ;; esac   # unset = X86_64
+          if [ "$want" != "$PLATFORM" ]; then
+            echo "::error::task family '$ECS_TASK_FAMILY' runs on ${arch/None/X86_64}, but this workflow builds $PLATFORM — set PLATFORM: $want"
+            exit 1
+          fi
+          case "$RUNNER_ARCH:$PLATFORM" in
+            X64:linux/amd64|ARM64:linux/arm64) ;;
+            *) echo "::error::building $PLATFORM on a $RUNNER_ARCH runner needs emulation — use a native runner (runs-on: ubuntu-24.04-arm for arm64)"; exit 1 ;;
+          esac
+          case "$controller" in
+            CODE_DEPLOY)
+              if [ -z "$CODEDEPLOY_APPLICATION" ] || [ -z "$CODEDEPLOY_DEPLOYMENT_GROUP" ]; then
+                echo "::error::'$ECS_SERVICE' uses the CODE_DEPLOY controller: set CODEDEPLOY_APPLICATION" \
+                     "and CODEDEPLOY_DEPLOYMENT_GROUP in the '$ENVIRONMENT' environment"
+                exit 1
+              fi ;;
+            ECS) ;;
+            *) echo "::error::deployment controller '$controller' is not supported by this workflow"; exit 1 ;;
+          esac
+          {
+            echo "controller=$controller"
+            echo "task_definition=${current##*/}"   # family:revision — the rollback target, no account ID
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Reuse or build?
+        id: image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          # The FULL commit SHA: reuse trusts the tag, and two commits sharing a 7-character prefix
+          # would otherwise make one release silently ship the other's image.
+          tag="$GITHUB_SHA"
+          err="$RUNNER_TEMP/describe-images.err"
+          # An image already pushed for this commit is REUSED, never rebuilt: a re-run after a failed
+          # deploy must not die on an IMMUTABLE tag, and must not ship a second, different build of the
+          # same SHA. Reused images are still re-scanned below — the CVE database moved on since.
+          if digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+                        --image-ids imageTag="$tag" --query 'imageDetails[0].imageDigest' \
+                        --output text 2>"$err"); then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "ref=$REGISTRY/$ECR_REPOSITORY@$digest" >> "$GITHUB_OUTPUT"
+            echo "Reusing $ECR_REPOSITORY:$tag ($digest)"
+          elif grep -q ImageNotFoundException "$err"; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "ref=$REGISTRY/$ECR_REPOSITORY:$tag" >> "$GITHUB_OUTPUT"
+          else
+            cat "$err" >&2; exit 1       # AccessDenied, wrong repo name, … — never read as "not found"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.image.outputs.build == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image (pushed only after it passes the scan)
+        if: steps.image.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          provenance: false
+          platforms: ${{ env.PLATFORM }}
+          tags: ${{ steps.image.outputs.ref }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          # No layer cache in a release build: a cache any branch run could have written must not
+          # end up inside the image that ships. CI (app-ci.yml) is where the cache pays off.
+          no-cache: true
+
+      - name: Scan the image for vulnerabilities (Trivy — fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # cache: false on EVERY Trivy step here — the action defaults to restoring the Trivy binary
+          # and DB from the Actions cache, which any default-branch CI run can write; this job holds
+          # production AWS credentials. version: the action's default binary (v0.70.0) is inside
+          # GHSA-mcj4-mphf-j9ff (HIGH, fixed in v0.71.1).
+          cache: false
+          version: v0.76.2
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+      # Separate on purpose: Trivy filters secrets by severity too, and most built-in secret rules
+      # are MEDIUM/LOW. Any secret in a layer blocks the release, whatever its rating.
+      - name: Scan the image for secrets baked into layers (Trivy — any severity)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: secret
+          exit-code: '1'
+          format: table
+          skip-setup-trivy: true
+          cache: false
+
+      - name: Push the image
+        id: push
+        if: steps.image.outputs.build == 'true'
+        env:
+          REF: ${{ steps.image.outputs.ref }}
+          TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Another environment's run for the same commit may have pushed this tag while we built and
+          # scanned. Stop with a clear message rather than ImageTagAlreadyExists: a re-run takes the
+          # reuse path and re-scans that image before deploying it.
+          if aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids imageTag="$TAG" >/dev/null 2>&1; then
+            echo "::error::$ECR_REPOSITORY:$TAG was pushed by another run meanwhile — re-run this job to reuse and re-scan it"
+            exit 1
+          fi
+          docker push "$REF"
+          digest=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+                     --image-ids imageTag="$TAG" --query 'imageDetails[0].imageDigest' --output text)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Pin the release to a digest
+        id: pinned
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REF: ${{ steps.image.outputs.ref }}
+          PUSHED: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # A tag can be moved; a digest cannot. ECS runs exactly the bytes that were scanned.
+          if [ -n "$PUSHED" ]; then image="$REGISTRY/$ECR_REPOSITORY@$PUSHED"; else image="$REF"; fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "digest=${image##*@}" >> "$GITHUB_OUTPUT"
+
+      - name: SBOM of the released image (Syft)
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ${{ steps.pinned.outputs.image }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom-image.spdx.json
+          artifact-name: sbom-${{ needs.setup.outputs.environment }}-${{ steps.image.outputs.tag }}.spdx.json
+          upload-release-assets: false
+
+      # The OIDC session lasts one hour. Build and scans have used part of it, and the deploy waits up
+      # to DEPLOY_WAIT_MINUTES more; a token expiring mid-wait makes the CodeDeploy waiter fail a
+      # deployment that actually succeeded. A fresh session here covers the migration and the wait.
+      - name: Refresh AWS credentials for the deploy
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-deploy
+
+      - name: Fetch the latest task definition of the family
+        # The newest revision is whichever Terraform or the last deploy registered, so sizing, roles
+        # and logging changed in Terraform ride along. The image is replaced below, and so are the
+        # container's environment and secrets when deploy/ecs/<env>.* exist (next step).
+        # --include TAGS keeps Terraform's tags on the revisions CI registers (needs ecs:TagResource).
+        run: |
+          set -euo pipefail
+          aws ecs describe-task-definition --task-definition "$ECS_TASK_FAMILY" --include TAGS --output json \
+            | jq 'if ((.tags // []) | length) > 0 then .taskDefinition + {tags: .tags} else .taskDefinition end' \
+            > "$RUNNER_TEMP/task-def.json"
+
+      # The house `ecs` module registers its bootstrap revision with EMPTY environment and secrets
+      # and leaves that wiring to the pipeline. These committed files are it, and they are
+      # AUTHORITATIVE when either exists: the container gets exactly what they list, so a key removed
+      # from the file leaves the next revision, and a Terraform re-registration cannot drop them.
+      #   deploy/ecs/<env>.env      NAME=value    plain, non-secret configuration (in Git, reviewed)
+      #   deploy/ecs/<env>.secrets  NAME=key      a key of the app's Secrets Manager secret (the `ecs`
+      #                                           module's app_secrets_arn, Environment secret
+      #                                           APP_SECRETS_ARN); ECS injects the value at task start.
+      #                                           The key is lowercase snake_case: the secret scan
+      #                                           (.gitleaks.toml) lets exactly that shape through
+      #                                           in this file and reports anything else as a value
+      # Neither file → the newest revision's environment and secrets are kept, with a warning.
+      - name: Apply this environment's runtime config
+        id: runtime
+        env:
+          APP_SECRETS_ARN: ${{ secrets.APP_SECRETS_ARN }}
+          TASK_DEF: ${{ runner.temp }}/task-def.json
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys
+          env, name, path = os.environ["ENVIRONMENT"], os.environ["CONTAINER_NAME"], os.environ["TASK_DEF"]
+          files = {"env": f"deploy/ecs/{env}.env", "secrets": f"deploy/ecs/{env}.secrets"}
+          def fail(msg):
+              print(f"::error::{msg}"); sys.exit(1)
+          def read(path):
+              out = {}
+              if not os.path.isfile(path):
+                  return None
+              for n, raw in enumerate(open(path, encoding="utf-8"), 1):
+                  line = raw.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+                  if not m:
+                      fail(f"{path}:{n}: expected NAME=value")
+                  k, v = m.groups()
+                  if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+                      v = v[1:-1]
+                  if "TODO(app-cicd)" in v:
+                      fail(f"{path}:{n}: {k} is still a TODO(app-cicd) placeholder")
+                  if k in out:
+                      fail(f"{path}:{n}: {k} is listed twice")
+                  out[k] = v
+              return out
+          plain, refs = read(files["env"]), read(files["secrets"])
+          summary = open(os.environ["GITHUB_STEP_SUMMARY"], "a")
+          if plain is None and refs is None:
+              print(f"::warning::no {files['env']} or {files['secrets']} — the container keeps the newest revision's environment and secrets")
+              summary.write(f"Runtime config: **not managed** (no `deploy/ecs/{env}.*`) — kept from the newest revision\n\n")
+              sys.exit(0)
+          plain, refs = plain or {}, refs or {}
+          if set(plain) & set(refs):
+              fail(f"{', '.join(sorted(set(plain) & set(refs)))} is both plain and secret")
+          arn = os.environ.get("APP_SECRETS_ARN", "")
+          if refs and not re.fullmatch(r"arn:aws[\w-]*:secretsmanager:[\w-]+:\d{12}:secret:[\w/+=.@-]+", arn):
+              fail(f"{files['secrets']} lists secrets, but the '{env}' environment has no valid APP_SECRETS_ARN secret (`ecs` output app_secrets_arn)")
+          for k, v in refs.items():
+              if not re.fullmatch(r"[a-z][a-z0-9]*(_[a-z0-9]+)*", v):
+                  fail(f"{files['secrets']}: {k} must name a key of the app secret in lowercase snake_case "
+                       f"(e.g. {k.lower()}), not a value or an ARN — the secret scan reports any other shape as a value")
+          td = json.load(open(path))
+          c = [x for x in td["containerDefinitions"] if x["name"] == name]
+          if len(c) != 1:
+              fail(f"container '{name}' not found in the task definition")
+          c[0]["environment"] = [{"name": k, "value": v} for k, v in sorted(plain.items())]
+          c[0]["secrets"] = [{"name": k, "valueFrom": f"{arn}:{v}::"} for k, v in sorted(refs.items())]
+          json.dump(td, open(path, "w"), indent=2)
+          summary.write(f"Runtime config: {len(plain)} variable(s) from `{files['env']}`, "
+                        f"{len(refs)} secret(s) from `{files['secrets']}`: "
+                        f"{', '.join(sorted(plain) + sorted(refs)) or 'none'}\n\n")
+          PY
+
+      - name: Render the task definition with the new image
+        id: render
+        uses: aws-actions/amazon-ecs-render-task-definition@8d79160660ad39c402a16e5fc7cd2a32e8f7d6b7 # v1.9.1
+        with:
+          task-definition: ${{ runner.temp }}/task-def.json
+          container-name: ${{ env.CONTAINER_NAME }}
+          image: ${{ steps.pinned.outputs.image }}
+
+      # Schema changes run BEFORE the new code takes traffic, as a one-off task of the new revision:
+      # same image, environment and secrets, on the service's own subnets and security groups. A
+      # failed migration stops the release before anything is deployed.
+      # Migrations must be EXPAND-ONLY — add, never rename or drop in the same release. During a
+      # blue/green shift the old revision still serves, and any rollback (CodeDeploy's, or the
+      # summary's command) returns to the old code on the NEW schema. Drop or rename in a later
+      # release, once no running revision reads the old shape. README → "Database migrations".
+      - name: Run the database migration (one-off task)
+        if: env.MIGRATE_COMMAND != ''
+        id: migrate
+        env:
+          TD_FILE: ${{ steps.render.outputs.task-definition }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "array" and length > 0 and all(.[]; type == "string")' <<<"$MIGRATE_COMMAND" >/dev/null \
+            || { echo "::error::MIGRATE_COMMAND must be a JSON array of strings, e.g. [\"npm\",\"run\",\"migrate\"]"; exit 1; }
+          # The deploy step registers its own revision from the same file; this one exists so the
+          # migration runs exactly the code that is about to ship.
+          jq 'del(.compatibilities, .taskDefinitionArn, .requiresAttributes, .revision, .status,
+                  .registeredAt, .deregisteredAt, .registeredBy) | del(.. | nulls)' "$TD_FILE" > "$RUNNER_TEMP/migrate-td.json"
+          td=$(aws ecs register-task-definition --cli-input-json "file://$RUNNER_TEMP/migrate-td.json" \
+                 --query taskDefinition.taskDefinitionArn --output text)
+          # Run it where the service runs: its subnets, security groups, capacity providers.
+          jq --arg td "$td" --arg c "$CONTAINER_NAME" --argjson cmd "$MIGRATE_COMMAND" '{
+                cluster: .clusterArn, taskDefinition: $td, count: 1, startedBy: "gha-migrate",
+                networkConfiguration: .networkConfiguration,
+                overrides: {containerOverrides: [{name: $c, command: $cmd}]}
+              }
+              + (if ((.capacityProviderStrategy // []) | length) > 0
+                 then {capacityProviderStrategy: .capacityProviderStrategy}
+                 else {launchType: (.launchType // "FARGATE")} end)
+              + (if .platformVersion then {platformVersion: .platformVersion} else {} end)' \
+            "$RUNNER_TEMP/service.json" > "$RUNNER_TEMP/run-task.json"
+          out=$(aws ecs run-task --cli-input-json "file://$RUNNER_TEMP/run-task.json" --output json)
+          if [ "$(jq '.failures | length' <<<"$out")" != 0 ]; then
+            echo "::error::the migration task could not start: $(jq -c .failures <<<"$out")"; exit 1
+          fi
+          task=$(jq -r '.tasks[0].taskArn' <<<"$out")
+          echo "Migration task ${task##*/} — $MIGRATE_COMMAND"
+          deadline=$(( $(date +%s) + MIGRATE_TIMEOUT_MINUTES * 60 ))
+          while :; do
+            desc=$(aws ecs describe-tasks --cluster "$ECS_CLUSTER" --tasks "$task" --output json)
+            [ "$(jq -r '.tasks[0].lastStatus' <<<"$desc")" = STOPPED ] && break
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              aws ecs stop-task --cluster "$ECS_CLUSTER" --task "$task" --reason "gha: migration timeout" >/dev/null
+              echo "::error::the migration did not finish within $MIGRATE_TIMEOUT_MINUTES minutes — task stopped, nothing deployed"; exit 1
+            fi
+            sleep 15
+          done
+          # Only the application container's exit code counts: a sidecar stopped by ECS when the
+          # essential container exits reports 137/143, which says nothing about the migration.
+          code=$(jq -r --arg c "$CONTAINER_NAME" '.tasks[0].containers[] | select(.name == $c) | .exitCode // "none"' <<<"$desc")
+          group=$(jq -r --arg c "$CONTAINER_NAME" '.containerDefinitions[] | select(.name == $c)
+                    | .logConfiguration.options["awslogs-group"] // empty' "$TD_FILE")
+          prefix=$(jq -r --arg c "$CONTAINER_NAME" '.containerDefinitions[] | select(.name == $c)
+                    | .logConfiguration.options["awslogs-stream-prefix"] // empty' "$TD_FILE")
+          logs="${group:-<log group>} → ${prefix:+$prefix/}$CONTAINER_NAME/${task##*/}"
+          echo "logs=$logs" >> "$GITHUB_OUTPUT"
+          if [ "$code" != 0 ]; then
+            echo "::error::migration failed (exit $code; $(jq -r '.tasks[0].stoppedReason // "no reason"' <<<"$desc")) — nothing deployed. Logs: $logs"
+            exit 1
+          fi
+          echo "Migration finished (exit 0). Logs: $logs"
+
+      - name: Write the CodeDeploy AppSpec
+        # Read only when the service uses the CODE_DEPLOY controller; the deploy action fills in
+        # TaskDefinition with the revision it registers.
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/appspec.yaml" <<EOF
+          version: 0.0
+          Resources:
+            - TargetService:
+                Type: AWS::ECS::Service
+                Properties:
+                  TaskDefinition: "set-by-the-deploy-action"
+                  LoadBalancerInfo:
+                    ContainerName: "${CONTAINER_NAME}"
+                    ContainerPort: ${CONTAINER_PORT}
+          EOF
+
+      - name: Deploy to Amazon ECS
+        id: deploy
+        uses: aws-actions/amazon-ecs-deploy-task-definition@a00d4d57ac0de1a99b39fe469f3d898d38717c2b # v2.6.4
+        with:
+          task-definition: ${{ steps.render.outputs.task-definition }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          service: ${{ env.ECS_SERVICE }}
+          wait-for-service-stability: true
+          # Size to the deployment config: a Linear/Canary shift plus the bake time can exceed 30 min.
+          # If the wait runs out, the step fails while CodeDeploy carries on — check the deployment.
+          wait-for-minutes: ${{ vars.DEPLOY_WAIT_MINUTES || 30 }}
+          codedeploy-appspec: ${{ runner.temp }}/appspec.yaml
+          codedeploy-application: ${{ env.CODEDEPLOY_APPLICATION }}
+          codedeploy-deployment-group: ${{ env.CODEDEPLOY_DEPLOYMENT_GROUP }}
+          codedeploy-deployment-description: ${{ github.repository }}@${{ steps.image.outputs.tag }}
+
+      # rds_rotation_rollout (mode codedeploy_s3_appspec) redeploys after a password rotation from a
+      # STABLE S3 key the pipeline must keep pointing at the revision that is live. Without it the
+      # rotation falls back to Terraform's bootstrap appspec, whose image was never pushed. Set
+      # APPSPEC_S3_URI (e.g. s3://<codedeploy s3_bucket_name>/appspec-rotation-latest.yaml) only where
+      # that module is deployed; the role then needs s3:PutObject on exactly that key.
+      - name: Publish the live AppSpec for rds_rotation_rollout
+        if: steps.svc.outputs.controller == 'CODE_DEPLOY' && vars.APPSPEC_S3_URI != ''
+        env:
+          APPSPEC_S3_URI: ${{ vars.APPSPEC_S3_URI }}
+          NEW_TD: ${{ steps.deploy.outputs.task-definition-arn }}
+        run: |
+          set -euo pipefail
+          case "$APPSPEC_S3_URI" in s3://?*/?*) ;; *) echo "::error::APPSPEC_S3_URI must be s3://bucket/key"; exit 1 ;; esac
+          [ -n "$NEW_TD" ] || { echo "::error::the deploy step returned no task definition ARN"; exit 1; }
+          cat > "$RUNNER_TEMP/appspec-live.yaml" <<EOF
+          version: 0.0
+          Resources:
+            - TargetService:
+                Type: AWS::ECS::Service
+                Properties:
+                  TaskDefinition: "${NEW_TD}"
+                  LoadBalancerInfo:
+                    ContainerName: "${CONTAINER_NAME}"
+                    ContainerPort: ${CONTAINER_PORT}
+          EOF
+          aws s3 cp "$RUNNER_TEMP/appspec-live.yaml" "$APPSPEC_S3_URI" --content-type application/x-yaml --no-progress
+
+      # The deployment is complete here (CodeDeploy shifted traffic and terminated the old tasks).
+      # A failing check does not undo it: it turns the run red, says so in the notification, and the
+      # summary prints the rollback. Set SMOKE_URL to a cheap endpoint that touches the app's own
+      # dependencies (database, cache) — the load balancer's health check already covers "the
+      # process answers".
+      - name: Smoke check
+        if: vars.SMOKE_URL != ''
+        id: smoke
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+        run: |
+          set -uo pipefail
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$SMOKE_URL") || code=000
+            case "$code" in 2??) echo "smoke check: $SMOKE_URL → $code"; exit 0 ;; esac
+            echo "attempt $i: $SMOKE_URL → $code"; sleep 10
+          done
+          echo "::error::smoke check failed: $SMOKE_URL → $code — the new revision is live; roll back with the summary's command"
+          exit 1
+
+      - name: Deployment summary
+        if: always()
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          REUSED: ${{ steps.image.outputs.build == 'false' }}
+          DIGEST: ${{ steps.pinned.outputs.digest }}
+          NEW_TD: ${{ steps.deploy.outputs.task-definition-arn }}
+          PREV_TD: ${{ steps.svc.outputs.task_definition }}
+          CONTROLLER: ${{ steps.svc.outputs.controller }}
+          CD_ID: ${{ steps.deploy.outputs.codedeploy-deployment-id }}
+          MIGRATION_LOGS: ${{ steps.migrate.outputs.logs }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Deployment → \`$ENVIRONMENT\` — $STATUS"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Image | \`$ECR_REPOSITORY:$TAG\` (reused: $REUSED) |"
+            echo "| Digest | \`$DIGEST\` |"
+            echo "| Task definition | \`${NEW_TD##*/}\` |"
+            echo "| Previous task definition | \`${PREV_TD:-unknown}\` |"
+            echo "| Controller | \`${CONTROLLER:-unknown}\` · CodeDeploy deployment \`${CD_ID:-n/a}\` |"
+            echo "| Migration | ${MIGRATION_LOGS:-none run} |"
+            echo
+            echo "### Rollback — to \`${PREV_TD:-<previous family:revision>}\`"
+            echo
+            echo "Restores the previous **image and task definition** — no rebuild, no re-scan. It does not"
+            echo "restore configuration outside them: secrets resolve to their *current* value, and a migration"
+            echo "that ran stays applied (migrations are expand-only for this reason). Run it as a human with the"
+            echo "operator role for \`$ENVIRONMENT\` (README → Rollback); the deploy role trusts only this workflow."
+            echo
+            if [ "$CONTROLLER" = CODE_DEPLOY ]; then
+              echo "**While the deployment is still in progress** (CodeDeploy shifts traffic back):"
+              echo
+              echo '```bash'
+              echo "aws deploy stop-deployment --deployment-id ${CD_ID:-<deployment-id>} --auto-rollback-enabled"
+              echo '```'
+              echo
+              echo "**After it completed** (the old tasks are gone — deploy the previous revision again):"
+              echo
+              echo '```bash'
+              # Quoted heredoc: nothing below runs here — placeholders are filled by sed, then printed.
+              cat <<'TEMPLATE' | sed -e "s|__PREV_TD__|${PREV_TD:-<family:revision>}|" \
+                                     -e "s|__APP__|$CODEDEPLOY_APPLICATION|" -e "s|__DG__|$CODEDEPLOY_DEPLOYMENT_GROUP|" \
+                                     -e "s|__NAME__|$CONTAINER_NAME|" -e "s|__PORT__|$CONTAINER_PORT|"
+          td=$(aws ecs describe-task-definition --task-definition __PREV_TD__ --query taskDefinition.taskDefinitionArn --output text)
+          spec=$(printf 'version: 0.0\nResources:\n  - TargetService:\n      Type: AWS::ECS::Service\n      Properties:\n        TaskDefinition: "%s"\n        LoadBalancerInfo:\n          ContainerName: "__NAME__"\n          ContainerPort: __PORT__\n' "$td")
+          aws deploy create-deployment --application-name __APP__ --deployment-group-name __DG__ \
+            --revision "$(jq -n --arg c "$spec" '{revisionType: "AppSpecContent", appSpecContent: {content: $c}}')"
+          TEMPLATE
+              echo '```'
+            else
+              echo '```bash'
+              echo "aws ecs update-service --cluster $ECS_CLUSTER --service $ECS_SERVICE --task-definition ${PREV_TD:-<family:revision>}"
+              echo '```'
+            fi
+            echo
+            echo "Re-running an older App CD run (GitHub allows it for 30 days) or tagging a known-good commit"
+            echo "is a roll-FORWARD: the image is re-scanned, and CVEs published since can block it."
+            echo
+            echo "Run: $RUN_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A deploy marker and a failure alert in the team channel. DEPLOY_NOTIFY_TOPIC is the NAME of the
+      # SNS topic of the house `chatbot_slack` module (its ARN carries the account ID, a secret here);
+      # the message uses the Amazon Q Developer / Chatbot custom-notification format. Best effort: a
+      # notification that cannot be sent never changes the outcome of the release.
+      - name: Notify the team channel
+        if: always() && vars.DEPLOY_NOTIFY_TOPIC != ''
+        continue-on-error: true
+        env:
+          TOPIC_NAME: ${{ vars.DEPLOY_NOTIFY_TOPIC }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          STATUS: ${{ job.status }}
+          NEW_TD: ${{ steps.deploy.outputs.task-definition-arn }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in success) icon=":white_check_mark:" ;; cancelled) icon=":no_entry_sign:" ;; *) icon=":x:" ;; esac
+          msg=$(jq -n --arg icon "$icon" --arg repo "$GITHUB_REPOSITORY" --arg env "$ENVIRONMENT" --arg st "$STATUS" \
+                      --arg sha "${GITHUB_SHA:0:12}" --arg ref "$GITHUB_REF_NAME" --arg td "${NEW_TD##*/}" --arg url "$RUN_URL" \
+                '{version: "1.0", source: "custom", content: {textType: "client-markdown",
+                  title: "\($icon) \($repo) → \($env): \($st)",
+                  description: "Commit `\($sha)` (\($ref)) · task definition `\(if $td == "" then "not registered" else $td end)`\nRun, summary and rollback: \($url)"}}')
+          aws sns publish --topic-arn "arn:aws:sns:$AWS_REGION:$AWS_ACCOUNT_ID:$TOPIC_NAME" --message "$msg" >/dev/null

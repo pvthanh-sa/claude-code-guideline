@@ -2,6 +2,11 @@
 # Betterleaks is a drop-in for Gitleaks: it reads this same .gitleaks.toml.
 # Copy this file to your repo root as `.gitleaks.toml`.
 #
+# Needs betterleaks >= 1.10.0 or gitleaks >= 8.25.0. The allowlists use the `[[allowlists]]` form,
+# which older gitleaks IGNORES without a word: verified on 8.24.3, which then reports every
+# allowlisted path as a leak. A rule ID named here must exist in BOTH tools — gitleaks refuses to
+# load a config whose allowlist targets betterleaks' `generic-password`.
+#
 # KNOWN BLIND SPOTS — measured, and not fixable from this file:
 #   * The built-in `generic-api-key` rule carries its own stopword list and DROPS any secret
 #     containing `example`, `dummy`, `change…`, `placeholder`, whatever its entropy. A real
@@ -50,7 +55,23 @@ secretGroup = 1
 entropy = 3.0
 keywords = ["postgres", "postgresql", "mysql", "mariadb", "redis", "amqp", "mongodb"]
 
-[allowlist]
+# A credential FILE — a vault password, a backend config with an account id, an MCP token, a
+# private key, a state file, a saved plan (a ZIP: content scanning reads ~0 bytes of it) — is often a
+# bare high-entropy string or a binary with no keyword beside it, so no
+# content rule fires and the scan reports clean. Match it by PATH instead: in `git` mode every commit
+# that adds or changes it is a finding, including one deleted again later. This is the CI half of
+# the pre-push hook's path guard, which only runs on clones that installed it.
+# Same list as the hook: every name ends the match, so the committed twins — `.env.example`,
+# `vault.example`, `backend-dev.example.hcl` (the env part has no dot) — are not matched. Ansible
+# loads `vault`, `vault.yml` and `vault.yaml` alike, so all three count. A public certificate
+# committed on purpose (a CA bundle for database TLS) is blocked as `.pem` by both layers: commit it
+# as `.crt` — the content is the same PEM, and neither layer flags it. Never allowlist the extension.
+[[rules]]
+id = "credential-file-committed"
+description = "A file that is itself a credential was committed"
+path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
+
+[[allowlists]]
 description = "Repo-wide allowlist to cut false positives"
 
 # Files that routinely trip entropy checks but never hold real secrets.
@@ -75,6 +96,21 @@ regexes = [
   # those files carry no $ANSIBLE_VAULT header, so they are still scanned normally.
   '''\$ANSIBLE_VAULT;[0-9.]+;AES256''',
 ]
+
+# `deploy/ecs/<env>.secrets` (written by /app-cicd, read by app-cd-ecs.yml) maps an environment
+# variable to a KEY of the app's Secrets Manager secret: `DB_PASSWORD=db_password`. Betterleaks'
+# `generic-password` reads that as a password assignment, so without this entry the required
+# secret-scan check fails on the repo's first ECS pull request. Both conditions must hold — the
+# path AND a secret shaped like a lowercase snake_case key, the only shape the CD accepts there —
+# so a real value pasted into the file (`DB_PASSWORD=Xk9pQ2vLm7…`) is still reported, and the same
+# key-shaped line in a `.env` or any other file is too. What still passes is a value that is
+# itself lowercase letters, digits and underscores; the deploy then fails, because no such key
+# exists in the secret.
+[[allowlists]]
+description = "deploy/ecs/<env>.secrets names keys of the app secret, never values"
+condition = "AND"
+paths = ['''(^|/)deploy/ecs/[^/]+\.secrets$''']
+regexes = ['''^[a-z][a-z0-9]*(_[a-z0-9]+)*$''']
 
 # To intentionally ignore a specific finding, add its fingerprint to a
 # `.gitleaksignore` file (one fingerprint per line) — both tools honor it.
