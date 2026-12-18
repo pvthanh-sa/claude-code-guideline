@@ -364,7 +364,10 @@ jobs:
       #   deploy/ecs/<env>.env      NAME=value    plain, non-secret configuration (in Git, reviewed)
       #   deploy/ecs/<env>.secrets  NAME=key      a key of the app's Secrets Manager secret (the `ecs`
       #                                           module's app_secrets_arn, Environment secret
-      #                                           APP_SECRETS_ARN); ECS injects the value at task start
+      #                                           APP_SECRETS_ARN); ECS injects the value at task start.
+      #                                           The key is lowercase snake_case: the secret scan
+      #                                           (.gitleaks.toml) lets exactly that shape through
+      #                                           in this file and reports anything else as a value
       # Neither file → the newest revision's environment and secrets are kept, with a warning.
       - name: Apply this environment's runtime config
         id: runtime
@@ -411,8 +414,9 @@ jobs:
           if refs and not re.fullmatch(r"arn:aws[\w-]*:secretsmanager:[\w-]+:\d{12}:secret:[\w/+=.@-]+", arn):
               fail(f"{files['secrets']} lists secrets, but the '{env}' environment has no valid APP_SECRETS_ARN secret (`ecs` output app_secrets_arn)")
           for k, v in refs.items():
-              if not re.fullmatch(r"[\w.-]+", v):
-                  fail(f"{files['secrets']}: {k} must name a key of the app secret, not a value or an ARN")
+              if not re.fullmatch(r"[a-z][a-z0-9]*(_[a-z0-9]+)*", v):
+                  fail(f"{files['secrets']}: {k} must name a key of the app secret in lowercase snake_case "
+                       f"(e.g. {k.lower()}), not a value or an ARN — the secret scan reports any other shape as a value")
           td = json.load(open(path))
           c = [x for x in td["containerDefinitions"] if x["name"] == name]
           if len(c) != 1:

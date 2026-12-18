@@ -14,6 +14,7 @@ What each layer sees:
 | Secret **content** in history (rules + `db-uri-inline-password`) | ✓ | ✓ |
 | A **credential file** committed — `.vault_pass`, `.env`, `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example` twins are not matched | ✓ (files tracked at push time) | ✓ (rule `credential-file-committed`, every commit that added or changed one) |
 | A leak on a branch other than the one being pushed | — | weekly scan |
+| A key name in `deploy/ecs/<env>.secrets` (`DB_PASSWORD=db_password`, written by `/app-cicd`) | not reported — allowlisted for that path and a lowercase `snake_case` key only; a real value there is reported | same |
 
 The CI scan of a push or PR reads only that commit's history on purpose: Betterleaks' default
 (`git log --all`) would let one leak on a forgotten branch block every PR in the repo. The weekly
@@ -56,6 +57,10 @@ sudo dnf install betterleaks                          # Fedora
 brew install gitleaks                                 # macOS / Linuxbrew
 # or download the binary for your OS/arch from github.com/gitleaks/gitleaks/releases
 ```
+
+**A gitleaks binary counts only from 8.25.0.** `.gitleaks.toml` uses the `[[allowlists]]` form, and
+older gitleaks ignores it without an error — 8.24.3 then reports every allowlisted file as a leak and
+blocks the push. The hook skips an older gitleaks with a warning, and the Docker image runs instead.
 
 The pre-push hook and `/secret-scan` use a **three-way detection**: a `betterleaks` binary on PATH,
 then a `gitleaks` binary, then **Betterleaks via the Docker image** (`docker image inspect` succeeds).

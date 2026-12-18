@@ -1,0 +1,6 @@
+# False positives only — each line names one finding, with the reason above it.
+# knowledge/templates/app-cicd/README.md documents the deploy/ecs/<env>.secrets format, whose lines
+# are key names (DB_PASSWORD=db_password), not values. In an app repo the shipped .gitleaks.toml
+# allowlists that shape for deploy/ecs/*.secrets only; the README is not that path.
+ce20bfd28bc595f3a7f4c18c3e631bba366e7fad:knowledge/templates/app-cicd/README.md:generic-password:271
+knowledge/templates/app-cicd/README.md:generic-password:271

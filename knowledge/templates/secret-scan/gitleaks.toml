@@ -2,6 +2,11 @@
 # Betterleaks is a drop-in for Gitleaks: it reads this same .gitleaks.toml.
 # Copy this file to your repo root as `.gitleaks.toml`.
 #
+# Needs betterleaks >= 1.10.0 or gitleaks >= 8.25.0. The allowlists use the `[[allowlists]]` form,
+# which older gitleaks IGNORES without a word: verified on 8.24.3, which then reports every
+# allowlisted path as a leak. A rule ID named here must exist in BOTH tools — gitleaks refuses to
+# load a config whose allowlist targets betterleaks' `generic-password`.
+#
 # KNOWN BLIND SPOTS — measured, and not fixable from this file:
 #   * The built-in `generic-api-key` rule carries its own stopword list and DROPS any secret
 #     containing `example`, `dummy`, `change…`, `placeholder`, whatever its entropy. A real
@@ -66,7 +71,7 @@ id = "credential-file-committed"
 description = "A file that is itself a credential was committed"
 path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
 
-[allowlist]
+[[allowlists]]
 description = "Repo-wide allowlist to cut false positives"
 
 # Files that routinely trip entropy checks but never hold real secrets.
@@ -91,6 +96,21 @@ regexes = [
   # those files carry no $ANSIBLE_VAULT header, so they are still scanned normally.
   '''\$ANSIBLE_VAULT;[0-9.]+;AES256''',
 ]
+
+# `deploy/ecs/<env>.secrets` (written by /app-cicd, read by app-cd-ecs.yml) maps an environment
+# variable to a KEY of the app's Secrets Manager secret: `DB_PASSWORD=db_password`. Betterleaks'
+# `generic-password` reads that as a password assignment, so without this entry the required
+# secret-scan check fails on the repo's first ECS pull request. Both conditions must hold — the
+# path AND a secret shaped like a lowercase snake_case key, the only shape the CD accepts there —
+# so a real value pasted into the file (`DB_PASSWORD=Xk9pQ2vLm7…`) is still reported, and the same
+# key-shaped line in a `.env` or any other file is too. What still passes is a value that is
+# itself lowercase letters, digits and underscores; the deploy then fails, because no such key
+# exists in the secret.
+[[allowlists]]
+description = "deploy/ecs/<env>.secrets names keys of the app secret, never values"
+condition = "AND"
+paths = ['''(^|/)deploy/ecs/[^/]+\.secrets$''']
+regexes = ['''^[a-z][a-z0-9]*(_[a-z0-9]+)*$''']
 
 # To intentionally ignore a specific finding, add its fingerprint to a
 # `.gitleaksignore` file (one fingerprint per line) — both tools honor it.

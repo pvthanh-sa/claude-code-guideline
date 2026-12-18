@@ -279,8 +279,14 @@ JWT_SECRET=jwt_secret
   `valueFrom = <APP_SECRETS_ARN>:<key>::`, resolved by ECS at task start. The values are populated
   out-of-band (module README → *Secrets*) **before** the first deploy — a missing key stops the task.
   The pipeline never reads a value.
-- A value still `TODO(app-cicd)`, a duplicate name, a name in both files, or secrets with no
-  `APP_SECRETS_ARN` fails the deploy before anything is registered.
+- **A key is lowercase `snake_case`** (`db_password`, the `ecs` module's own convention). The
+  secret scan reads `DB_PASSWORD=db_password` as a password assignment; `.gitleaks.toml` lets that
+  line through only in `deploy/ecs/*.secrets` and only for a key of that shape, so a real value
+  pasted into the file is still reported. The deploy enforces the same shape — anything else fails
+  before it reaches the scan's blind side. A repo installed before this rule keeps an older
+  `.gitleaks.toml`: re-run `/app-cicd` (or `/secret-scan --setup`) to refresh it.
+- A value still `TODO(app-cicd)`, a key in another shape, a duplicate name, a name in both files, or
+  secrets with no `APP_SECRETS_ARN` fails the deploy before anything is registered.
 - Changing a secret's **value** needs a new deployment (ECS reads secrets at task start); a rollback
   to an older revision reads the **current** value — keep secret changes additive.
 

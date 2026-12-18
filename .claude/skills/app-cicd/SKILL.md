@@ -198,9 +198,10 @@ Fitting — edit only these places, and keep every `uses:` SHA pin and its `# vX
    readable by anyone who loads the site.
 5. **`deploy/ecs/<env>.env` + `.secrets`** (ecs) — sort each `.env.example` key: configuration →
    `<env>.env` as `NAME=value` (`TODO(app-cicd)` when unknown); credentials (password, token, key,
-   DSN with a password) → `<env>.secrets` as `NAME=<key in the app secret>`, by convention the name in
-   `snake_case`. Ask nothing you can read; anything you cannot classify goes to `.env` as a TODO and
-   into the report. Once these files exist they are **authoritative** — a key not listed is removed
+   DSN with a password) → `<env>.secrets` as `NAME=<key in the app secret>`, the key being the name in
+   lowercase `snake_case` (`DB_PASSWORD=db_password`) — required, not a convention: the CD rejects
+   any other shape, and `.gitleaks.toml` lets only that shape through in this file. Ask nothing you
+   can read; anything you cannot classify goes to `.env` as a TODO and into the report. Once these files exist they are **authoritative** — a key not listed is removed
    from the container on the next deploy — so an existing service's current environment must be
    read first (`aws ecs describe-task-definition`, by the human) and carried into them.
 6. **`dependabot.yml`** — keep `github-actions`; keep only the ecosystems the repo uses (+ `docker`

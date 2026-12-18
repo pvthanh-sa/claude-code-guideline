@@ -115,6 +115,14 @@ bl_usable() {
   case "$bl_major.$bl_minor" in *[!0-9.]*|.*|*.) return 1 ;; esac
   [ "$bl_major" -eq 1 ] && [ "$bl_minor" -ge 10 ]
 }
+# A gitleaks binary counts only from 8.25.0 on and within v8: .gitleaks.toml uses `[[allowlists]]`,
+# which older gitleaks ignores without an error (8.24.3 then reports every allowlisted file).
+gl_usable() {
+  GL_VER=$(gitleaks version 2>/dev/null | head -n 1 | sed 's/^v//')
+  gl_major=${GL_VER%%.*}; gl_rest=${GL_VER#*.}; gl_minor=${gl_rest%%.*}
+  case "$gl_major.$gl_minor" in *[!0-9.]*|.*|*.) return 1 ;; esac
+  [ "$gl_major" -eq 8 ] && [ "$gl_minor" -ge 25 ]
+}
 SCANNER=""
 if command -v betterleaks >/dev/null 2>&1; then
   if bl_usable; then
@@ -125,7 +133,12 @@ if command -v betterleaks >/dev/null 2>&1; then
   fi
 fi
 if [ -z "$SCANNER" ] && command -v gitleaks >/dev/null 2>&1; then
-  SCANNER="gitleaks (binary)"
+  if gl_usable; then
+    SCANNER="gitleaks (binary)"
+  else
+    echo "⚠️  secret-scan: skipping gitleaks ${GL_VER:-?} on PATH — needs 8.25.0 or later within v8"
+    echo "   (.gitleaks.toml uses [[allowlists]]). Upgrade it: knowledge/templates/secret-scan/README.md → Install."
+  fi
 fi
 if [ -z "$SCANNER" ] && command -v docker >/dev/null 2>&1 && docker image inspect "$BL_IMG" >/dev/null 2>&1; then
   SCANNER="betterleaks (docker)"
@@ -146,7 +159,7 @@ case "$SCANNER" in
     # ("dubious ownership"); the repo is mounted at /repo and .gitleaks.toml resolves there.
     run_scan() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact ${CONFIG_ARG}; } ;;
   *)
-    echo "❌ secret-scan: no usable scanner (betterleaks >= 1.10.0 or gitleaks binary, or the Docker image)."
+    echo "❌ secret-scan: no usable scanner (betterleaks >= 1.10.0 or gitleaks >= 8.25.0 binary, or the Docker image)."
     echo "   Install a binary, OR pull the image:  docker pull $BL_IMG"
     echo "   Bypass (not recommended): git push --no-verify"
     exit 1 ;;

@@ -70,9 +70,12 @@ and tell the user how to install one if not:
 BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook and secret-scan.yml
 # A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
 bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
+# A gitleaks binary counts from 8.25.0 within v8 (.gitleaks.toml uses [[allowlists]], which older gitleaks ignores) — same rule as the hook.
+gl_usable() { v=$(gitleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 8.2[5-9]*|8.[3-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
 command -v betterleaks >/dev/null 2>&1 && ! bl_usable && echo "WARN: betterleaks $(betterleaks version 2>/dev/null | head -n1) is skipped — upgrade to >= 1.10.0 ($TPL/README.md → Install)"
+command -v gitleaks >/dev/null 2>&1 && ! gl_usable && echo "WARN: gitleaks $(gitleaks version 2>/dev/null | head -n1) is skipped — upgrade to >= 8.25.0 ($TPL/README.md → Install)"
 if command -v betterleaks >/dev/null 2>&1 && bl_usable; then echo "scanner: betterleaks (binary)"
-elif command -v gitleaks >/dev/null 2>&1; then echo "scanner: gitleaks (binary)"
+elif command -v gitleaks >/dev/null 2>&1 && gl_usable; then echo "scanner: gitleaks (binary)"
 elif command -v docker >/dev/null 2>&1 && docker image inspect "$BL_IMG" >/dev/null 2>&1; then echo "scanner: betterleaks (docker)"
 else echo "NOTE: no scanner — install one (options below, or see $TPL/README.md)"; fi
 ```
@@ -127,9 +130,11 @@ BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook an
 if git rev-parse --verify HEAD >/dev/null 2>&1; then MODE=git; else MODE=dir; echo "note: no commits yet — scanning the working tree"; fi
 # A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
 bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
+# A gitleaks binary counts from 8.25.0 within v8 (.gitleaks.toml uses [[allowlists]], which older gitleaks ignores) — same rule as the hook.
+gl_usable() { v=$(gitleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 8.2[5-9]*|8.[3-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
 if command -v betterleaks >/dev/null 2>&1 && bl_usable; then
   betterleaks "$MODE" . --redact $CFG
-elif command -v gitleaks >/dev/null 2>&1; then
+elif command -v gitleaks >/dev/null 2>&1 && gl_usable; then
   if [ "$MODE" = git ]; then gitleaks detect --no-banner --redact $CFG; else gitleaks dir . --no-banner --redact $CFG; fi
 elif command -v docker >/dev/null 2>&1 && docker image inspect "$BL_IMG" >/dev/null 2>&1; then
   # No PATH binary but the Docker image is pulled — run betterleaks through it.
