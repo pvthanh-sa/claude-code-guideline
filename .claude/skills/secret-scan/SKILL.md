@@ -67,8 +67,11 @@ git config core.hooksPath .githooks
 Then check a scanner is available (PATH binary **or** the Docker image, since the hook supports both)
 and tell the user how to install one if not:
 ```bash
-BL_IMG="ghcr.io/betterleaks/betterleaks:latest"
-if command -v betterleaks >/dev/null 2>&1; then echo "scanner: betterleaks (binary)"
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook and secret-scan.yml
+# A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
+bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
+command -v betterleaks >/dev/null 2>&1 && ! bl_usable && echo "WARN: betterleaks $(betterleaks version 2>/dev/null | head -n1) is skipped — upgrade to >= 1.10.0 ($TPL/README.md → Install)"
+if command -v betterleaks >/dev/null 2>&1 && bl_usable; then echo "scanner: betterleaks (binary)"
 elif command -v gitleaks >/dev/null 2>&1; then echo "scanner: gitleaks (binary)"
 elif command -v docker >/dev/null 2>&1 && docker image inspect "$BL_IMG" >/dev/null 2>&1; then echo "scanner: betterleaks (docker)"
 else echo "NOTE: no scanner — install one (options below, or see $TPL/README.md)"; fi
@@ -79,7 +82,7 @@ gitleaks just because it has a one-line binary install). Betterleaks is preferre
 Gitleaks author, MIT, drop-in (reads the same `.gitleaks.toml`):
 
 ```bash
-# Betterleaks (preferred): brew install betterleaks   |   docker pull ghcr.io/betterleaks/betterleaks:latest
+# Betterleaks (preferred): brew install betterleaks   |   docker pull ghcr.io/betterleaks/betterleaks:v1.10.1
 #                          sudo dnf install betterleaks (Fedora)   |   build from source (needs Go)
 # Gitleaks (fallback, easiest on plain Linux): brew install gitleaks, or download the static
 #   binary for the OS/arch from github.com/gitleaks/gitleaks/releases
@@ -100,7 +103,7 @@ Two checks, and they catch different things. **Run both.**
 ### 1. Tracked paths — the class a content scanner cannot see
 
 ```bash
-git ls-files | grep -nE '(^|/)(\.vault_pass|\.env|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|/)group_vars/[^/]+/vault$|(^|/)backend-.*\.hcl$|\.(pem|p12|pfx|tfstate)$' \
+git ls-files | grep -nE '(^|/)(\.vault_pass|\.env|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|/)group_vars/[^/]+/vault$|(^|/)backend-[^/.]+\.hcl$|\.(pem|p12|pfx|tfstate)$|(^|/)(tfplan[^/]*|[^/]*\.tfplan[^/]*)$' \
   && echo "❌ a credential FILE is tracked — see the hook's remediation order" || echo "✅ no credential file tracked"
 ```
 
@@ -118,11 +121,13 @@ Pick the scanner (Betterleaks preferred). Use each tool's native invocation — 
 
 ```bash
 CFG=""; [ -f .gitleaks.toml ] && CFG="--config .gitleaks.toml"
-BL_IMG="ghcr.io/betterleaks/betterleaks:latest"
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook and secret-scan.yml
 # A repo with no commits has no history to scan. `git .` / `detect` then examines ZERO BYTES
 # and prints "no leaks found" -- a green gate that looked at nothing. Scan the tree instead.
 if git rev-parse --verify HEAD >/dev/null 2>&1; then MODE=git; else MODE=dir; echo "note: no commits yet — scanning the working tree"; fi
-if command -v betterleaks >/dev/null 2>&1; then
+# A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
+bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
+if command -v betterleaks >/dev/null 2>&1 && bl_usable; then
   betterleaks "$MODE" . --redact $CFG
 elif command -v gitleaks >/dev/null 2>&1; then
   if [ "$MODE" = git ]; then gitleaks detect --no-banner --redact $CFG; else gitleaks dir . --no-banner --redact $CFG; fi
@@ -167,6 +172,7 @@ Checks run: tracked-path guard ✅|❌ · content scan (<committed history | wor
 - The local hook blocks `git push`; bypass is `git push --no-verify` (discourage — user owns the risk).
 - Say **which target was scanned**, never just "clean". "History" and "working tree" answer different
   questions, and on a fresh repo the first one is vacuous.
-- CI (`secret-scan.yml`) is the server-side backstop (full-history scan on push/PR).
+- CI (`secret-scan.yml`) is the server-side backstop: on push/PR the full history of the commit under
+  test, plus the credential-file path rule; weekly, every branch.
 - Optional 3rd layer: GitHub native push protection (repo settings) — see `$TPL/README.md`.
 - Complements the `security-auditor` agent (pattern grep) with a real, deterministic tool gate.

@@ -4,7 +4,20 @@ Tool-based secret scanning before code reaches GitHub — **Betterleaks** prefer
 Gitleaks; both read `.gitleaks.toml`), enforced at two layers (defense-in-depth):
 
 - **Layer 2 — local pre-push hook** (`pre-push`): blocks `git push` on this machine if a secret is found.
-- **Layer 3 — CI** (`secret-scan.yml`): full-history scan on every push/PR; fails the run.
+- **Layer 3 — CI** (`secret-scan.yml`): on every push and PR, the full history of the commit under
+  test; weekly (and on demand from the Actions tab) every branch. Any finding fails the run.
+
+What each layer sees:
+
+| Check | pre-push hook | CI |
+|---|---|---|
+| Secret **content** in history (rules + `db-uri-inline-password`) | ✓ | ✓ |
+| A **credential file** committed — `.vault_pass`, `.env`, `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example` twins are not matched | ✓ (files tracked at push time) | ✓ (rule `credential-file-committed`, every commit that added or changed one) |
+| A leak on a branch other than the one being pushed | — | weekly scan |
+
+The CI scan of a push or PR reads only that commit's history on purpose: Betterleaks' default
+(`git log --all`) would let one leak on a forgotten branch block every PR in the repo. The weekly
+run is what still looks at every branch.
 
 You can install this **automatically** with the `/secret-scan` skill, or **by hand** with the steps below.
 
@@ -32,7 +45,7 @@ cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 
 ```bash
 brew install betterleaks                              # macOS / Linuxbrew
-docker pull ghcr.io/betterleaks/betterleaks:latest    # any Docker host
+docker pull ghcr.io/betterleaks/betterleaks:v1.10.1    # any Docker host
 sudo dnf install betterleaks                          # Fedora
 # from source (needs Go): git clone https://github.com/betterleaks/betterleaks && cd betterleaks && make build
 ```
@@ -46,8 +59,16 @@ brew install gitleaks                                 # macOS / Linuxbrew
 
 The pre-push hook and `/secret-scan` use a **three-way detection**: a `betterleaks` binary on PATH,
 then a `gitleaks` binary, then **Betterleaks via the Docker image** (`docker image inspect` succeeds).
-So `docker pull` alone is enough — no binary on PATH required for the local gate to work. CI uses the
-gitleaks action by default (swap to the betterleaks image — see `secret-scan.yml`).
+So `docker pull` alone is enough — no binary on PATH required for the local gate to work.
+
+**A betterleaks binary counts only from 1.10.0, within v1.** Earlier releases run repo-local git
+textconv helpers while scanning — code execution, GHSA-93cv-92xc-php5, fixed in 1.10.0 — and v2
+changes the CLI the hook calls. The hook skips any other version with a warning naming it, and the
+next scanner runs. Check yours with `betterleaks version`; upgrade with the package manager you
+installed it with, or replace a downloaded binary (`~/.local/bin/betterleaks`) with the release asset
+for your OS/arch after checking it against the release's `checksums.txt`. CI runs the
+Betterleaks image pinned to a v1 release **by digest** (see `secret-scan.yml`): upstream's `:latest`
+lags the newest v1 and is the tag that will jump to v2, whose CLI and config change.
 
 ## Run a scan manually
 
@@ -56,7 +77,7 @@ betterleaks git . --redact --config .gitleaks.toml             # native betterle
 gitleaks detect --no-banner --redact --config .gitleaks.toml   # gitleaks (betterleaks also accepts this for compat)
 # Docker-only (no binary): -u matches host ownership so git won't reject the mounted repo
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-  ghcr.io/betterleaks/betterleaks:latest git . --redact --config .gitleaks.toml
+  ghcr.io/betterleaks/betterleaks:v1.10.1 git . --redact --config .gitleaks.toml
 ```
 
 ## Optional Layer — GitHub push protection (native)

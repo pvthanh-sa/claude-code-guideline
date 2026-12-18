@@ -50,6 +50,22 @@ secretGroup = 1
 entropy = 3.0
 keywords = ["postgres", "postgresql", "mysql", "mariadb", "redis", "amqp", "mongodb"]
 
+# A credential FILE — a vault password, a backend config with an account id, an MCP token, a
+# private key, a state file, a saved plan (a ZIP: content scanning reads ~0 bytes of it) — is often a
+# bare high-entropy string or a binary with no keyword beside it, so no
+# content rule fires and the scan reports clean. Match it by PATH instead: in `git` mode every commit
+# that adds or changes it is a finding, including one deleted again later. This is the CI half of
+# the pre-push hook's path guard, which only runs on clones that installed it.
+# Same list as the hook: every name ends the match, so the committed twins — `.env.example`,
+# `vault.example`, `backend-dev.example.hcl` (the env part has no dot) — are not matched. Ansible
+# loads `vault`, `vault.yml` and `vault.yaml` alike, so all three count. A public certificate
+# committed on purpose (a CA bundle for database TLS) is blocked as `.pem` by both layers: commit it
+# as `.crt` — the content is the same PEM, and neither layer flags it. Never allowlist the extension.
+[[rules]]
+id = "credential-file-committed"
+description = "A file that is itself a credential was committed"
+path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
+
 [allowlist]
 description = "Repo-wide allowlist to cut false positives"
 
