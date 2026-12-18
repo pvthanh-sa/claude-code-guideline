@@ -164,7 +164,8 @@ provisions, Ansible configures.
 
 ## CI / safety net
 
-**[High] No `ansible-lint` in CI** → local gates alone are not enough; add the path-filtered workflow.
+**[High] No `ansible-lint` in CI** → local gates alone are not enough; add the `ansible-scan.yml`
+workflow (no `paths:` filter — it is a Required check).
 
 **[Medium] Shared role with no molecule scenario** → at least a converge + idempotence check.
 

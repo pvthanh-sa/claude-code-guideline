@@ -23,8 +23,8 @@ name: Ansible Scan
   push:
     branches: [main, master]
 
-permissions:
-  contents: read
+# Nothing at workflow level; the job is granted only what it reads.
+permissions: {}
 
 # CI is safe to cancel when new commits arrive.
 concurrency:
@@ -35,6 +35,9 @@ jobs:
   ansible-scan:
     name: yamllint / syntax-check / ansible-lint
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     # ANSIBLE_DIR is the ONLY place to change the layout: the "Locate" step below resolves it
     # once and every later step uses steps.loc.outputs.dir, so nothing is hardcoded.
     #
@@ -47,14 +50,18 @@ jobs:
       PLAYBOOK: site.yml
 
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a full commit SHA (a tag can be moved), the tag in the comment;
+      # Dependabot (github-actions) keeps both current.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # NO `cache: pip`. setup-python defaults its cache key to **/requirements.txt with a single
       # backup of **/pyproject.toml, and HARD-FAILS ("No file in ... matched to ...") when neither
       # exists. An Ansible repo has ansible/requirements.yml — a Galaxy file, not a pip file — so
       # the cache would fail the job before a single lint ran, on a gate that is meant to be
       # Required in branch protection. Three pinned wheels do not need a cache.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -77,7 +84,6 @@ jobs:
 
       - name: Install the toolchain
         run: |
-          python -m pip install --upgrade pip
           # Pin the majors so a new upstream release cannot turn a green PR red overnight.
           # The 2.17 floor is a real requirement: amazon.aws >=11 and community.docker >=5
           # both declare requires_ansible >=2.17.0. These three ranges must stay identical to
@@ -118,7 +124,7 @@ jobs:
           if [ -f "${PLAYBOOK}" ]; then
             ansible-playbook "${PLAYBOOK}" --syntax-check
           else
-            echo "::error::${PLAYBOOK} not found under ${{ steps.loc.outputs.dir }}"
+            echo "::error::${PLAYBOOK} not found under ${PWD}"
             echo "  set the PLAYBOOK env var at the top of this workflow to the real entrypoint"
             exit 1
           fi
@@ -135,12 +141,41 @@ jobs:
         working-directory: ${{ steps.loc.outputs.dir }}
         run: |
           fail=0
-          # Must also catch the inline play form "- hosts: all", quoted "all", and a
-          # trailing comment. '-' is not whitespace, so ^\s*hosts: misses the common case.
-          if grep -rnE --include='*.yml' --include='*.yaml' \
-               "^[[:space:]]*-?[[:space:]]*hosts:[[:space:]]*['\"]?all['\"]?[[:space:]]*(#.*)?$" .; then
-            echo "::error::'hosts: all' found — target a specific group"; fail=1
-          fi
+          # Every play's `hosts:` is read as YAML, not grepped, so each spelling of "everything" is
+          # caught: `all`, `'*'`, `~.*`, a flow list `[web, all]`, a block list, a pattern
+          # `all:!db`, a comma list. A templated `hosts: "{{ x }}"` cannot be judged statically and
+          # is a warning. Files that are not valid YAML are left to --syntax-check and yamllint.
+          python3 - <<'PY' || fail=1
+          import pathlib, re, sys, yaml
+
+          class Loader(yaml.SafeLoader):
+              pass
+
+          Loader.add_multi_constructor("!", lambda loader, suffix, node: None)  # !vault, !unsafe
+          EVERYTHING = {"all", "*", "~.*", "~.+", "~^.*$"}
+          bad = 0
+          for path in sorted(pathlib.Path(".").rglob("*")):
+              if path.suffix not in (".yml", ".yaml") or ".git" in path.parts or not path.is_file():
+                  continue
+              try:
+                  docs = list(yaml.load_all(path.read_text(encoding="utf-8"), Loader=Loader))
+              except (yaml.YAMLError, UnicodeDecodeError):
+                  continue
+              for doc in docs:
+                  for play in doc if isinstance(doc, list) else []:
+                      if not isinstance(play, dict) or "hosts" not in play:
+                          continue
+                      hosts = play["hosts"]
+                      items = [str(h) for h in (hosts if isinstance(hosts, list) else [hosts])]
+                      if any("{{" in h for h in items):
+                          print(f"::warning file={path}::templated 'hosts: {hosts}' — blast radius cannot be verified statically")
+                          continue
+                      patterns = {p.strip().lstrip("&!") for h in items for p in re.split(r"[,:]", h) if p.strip()}
+                      if patterns & EVERYTHING:
+                          print(f"::error file={path}::'hosts: {hosts}' targets every host — name a specific group")
+                          bad = 1
+          sys.exit(bad)
+          PY
           # Three ways this gets disabled, and the naive grep only catches the first:
           #   host_key_checking = False           <- explicit
           #   host_key_checking = True # keep on  <- '#' is NOT an inline comment prefix in
@@ -157,12 +192,11 @@ jobs:
           # The blind spot behind the line above: ssh_args is connection-PLUGIN config, so
           # `ansible-config dump --only-changed` never shows it and HOST_KEY_CHECKING can read True
           # while StrictHostKeyChecking is off. Verified on ansible-core 2.21.
-          if grep -rniE '^[[:space:]]*ssh_args.*StrictHostKeyChecking[[:space:]]*=[[:space:]]*no' . \
-             || grep -rniE '^[[:space:]]*ssh_args.*UserKnownHostsFile[[:space:]]*=[[:space:]]*/dev/null' .; then
-            echo "::error::ssh_args disables host verification — this defeats host_key_checking silently"; fail=1
-          fi
-          # grep cannot see through hosts: "{{ var }}" — flag it for human review.
-          if grep -rnE --include='*.yml' '^[[:space:]]*-?[[:space:]]*hosts:[[:space:]]*["'"'"']?\{\{' .; then
-            echo "::warning::templated 'hosts:' — blast radius cannot be verified statically"
+          # The same switch also travels in variables — `ansible_ssh_common_args` /
+          # `ansible_ssh_extra_args` in group_vars, host_vars or an inventory line — and ssh accepts
+          # both `Option=value` and `Option value`. Comment lines are skipped.
+          ssh_off='(StrictHostKeyChecking[[:space:]]*(=|[[:space:]])[[:space:]]*(no|off)|UserKnownHostsFile[[:space:]]*(=|[[:space:]])[[:space:]]*/dev/null)'
+          if grep -rniE --exclude-dir=.git "$ssh_off" . | grep -vE '^[^:]+:[0-9]+:[[:space:]]*[#;]'; then
+            echo "::error::ssh options disable host verification — this defeats host_key_checking silently"; fail=1
           fi
           exit $fail
