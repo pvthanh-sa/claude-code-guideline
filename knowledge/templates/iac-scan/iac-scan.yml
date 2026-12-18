@@ -1,8 +1,13 @@
 # Terraform IaC security gate (CI — defense-in-depth Layer 3).
 # Copy to .github/workflows/iac-scan.yml. Mirrors the local gate run at /iac-implement (G3) so
-# nothing merges unscanned even if the local flow is skipped. Runs on PRs/pushes touching Terraform:
-#   fmt → validate → tflint → Checkov (report) → Trivy config (blocking on HIGH/CRITICAL).
-# Findings surface in PR checks and the repo Security tab (SARIF).
+# nothing merges unscanned even if the local flow is skipped. Runs on every PR and push to main:
+#   fmt → validate → tflint → Checkov (report) → Trivy config (blocking on HIGH/CRITICAL: the whole
+#   tree, then each Terraform root again WITH its own tfvars).
+# Findings surface in the job log and step summary; on a public repo (or one with Code Security) also
+# in the Security tab (SARIF).
+#
+# Every `uses:` is pinned to a commit SHA and every checkout drops its token (rules/cicd.md). This
+# workflow holds no cloud credentials, but it runs on every PR — keep it to the same bar as the app kit.
 name: IaC Scan
 
 # NO `paths:` filter, deliberately — this gate is meant to be a REQUIRED status check.
@@ -30,14 +35,7 @@ on:
   push:
     branches: [main, master]   # both: a repo created before GitHub's default flipped still uses master
 
-permissions:
-  contents: read
-  security-events: write   # required to upload SARIF to the Security tab
-  actions: read            # upload-sarif calls get-a-workflow-run, which needs this in PRIVATE
-                           # repos ("only required for workflows in private repositories" — GitHub
-                           # docs). Declaring a permissions block sets every UNDECLARED scope to
-                           # none, so omitting it fails the step with the misleading
-                           # "Resource not accessible by integration" rather than a permission name.
+permissions: {}   # the job declares exactly what it needs
 
 concurrency:                 # CI is safe to cancel when new commits arrive
   group: iac-scan-${{ github.ref }}
@@ -47,11 +45,22 @@ jobs:
   iac-scan:
     name: fmt / validate / lint / misconfig
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write   # SARIF upload to the Security tab
+      actions: read            # upload-sarif calls get-a-workflow-run, which needs this in PRIVATE
+                               # repos ("only required for workflows in private repositories" — GitHub
+                               # docs). Declaring a permissions block sets every UNDECLARED scope to
+                               # none, so omitting it fails the step with the misleading
+                               # "Resource not accessible by integration" rather than a permission name.
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_wrapper: false
 
@@ -79,10 +88,12 @@ jobs:
       # 3) Lint (loads .tflint.hcl plugins if present). Warnings are printed but only ERRORS block
       #    the gate — `terraform_unused_declarations` etc. are too noisy to fail a build on.
       - name: Setup tflint
-        uses: terraform-linters/setup-tflint@v6
+        uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
       - name: tflint
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # plugin downloads from GitHub: avoids the anonymous rate limit
         run: |
-          tflint --init || true
+          tflint --recursive --init     # every directory's .tflint.hcl; a failed plugin install fails here, by name
           tflint --recursive --format compact --minimum-failure-severity=error
 
       # 4) Misconfig scanner #1 — Checkov (policy-as-code, 1000+ rules).
@@ -92,7 +103,7 @@ jobs:
       - name: Checkov
         run: |
           set -o pipefail
-          pip install --quiet checkov
+          pip install --quiet "checkov==3.4.15"   # pinned like every other scanner; bump deliberately
           checkov -d . --framework terraform --quiet --compact \
             -o cli -o sarif --output-file-path console,checkov.sarif --soft-fail \
             | tee checkov-cli.txt
@@ -123,38 +134,124 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # 5) Misconfig scanner #2 — Trivy config (tfsec successor). THIS is the blocking gate:
-      #    fails the run on HIGH/CRITICAL misconfig. Different ruleset than Checkov → wider coverage.
-      - name: Trivy config
-        uses: aquasecurity/trivy-action@v0.36.0   # tags are v-prefixed; bump from github.com/aquasecurity/trivy-action/releases
+      # 5) Misconfig scanner #2 — Trivy config (tfsec successor). THIS is the blocking gate: HIGH or
+      #    CRITICAL fails the run, and so does an exception without a reason or an end date. Different
+      #    ruleset than Checkov → wider coverage. Output is a table in the log, so a failure names its
+      #    cause on a private repo too (SARIF is a separate pass, 6).
+      - name: Setup Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
         with:
-          scan-type: config
-          scan-ref: .
-          format: sarif
-          output: trivy.sarif
-          severity: CRITICAL,HIGH
-          limit-severities-for-sarif: true   # REQUIRED: else SARIF mode scans ALL severities and
-                                              # exit-code fires on MEDIUM/LOW too. This makes `severity`
-                                              # apply to the scan, so only HIGH/CRITICAL block.
-          exit-code: '1'                      # (.trivyignore at repo root is read automatically)
+          version: v0.76.2   # below v0.71.1 is GHSA-mcj4-mphf-j9ff (HIGH)
+          cache: false
+      - name: Trivy config (each root with its tfvars and exceptions, then the rest)
+        run: |
+          set -uo pipefail
+          rc=0
+          # Exceptions are per Terraform root: <root>/.trivyignore.yaml applies to that environment
+          # only, so a lab exception can never silence production. .trivyignore.yaml at the repo root
+          # covers what pass 2 does not scan (Dockerfiles, Kubernetes, modules on their defaults).
+          # A missing --ignorefile is fatal to Trivy, hence the empty stand-in.
+          empty="$RUNNER_TEMP/trivyignore-empty.yaml"
+          printf 'misconfigurations: []\n' > "$empty"
+          ignore_for() { if [ -f "$1/.trivyignore.yaml" ]; then echo "$1/.trivyignore.yaml"; else echo "$empty"; fi; }
+          # Without --ignorefile Trivy loads ./.trivyignore for EVERY pass — one list for all
+          # environments, with no expiry. Refuse it rather than let it apply.
+          if [ -f .trivyignore ]; then
+            echo "::error file=.trivyignore::applies to every environment — move each entry to <root>/.trivyignore.yaml with statement: and expired_at:"
+            rc=1
+          fi
+          # An accepted risk has a reason and an end date; Trivy enforces the date, this enforces both
+          # exist — per entry, on the parsed YAML (PyYAML arrives with Checkov above). Anything else in
+          # the file fails rather than being trusted: Trivy reads more keys than this checks.
+          validator="$RUNNER_TEMP/check-trivyignore.py"
+          cat > "$validator" <<'PY'
+          import datetime, sys, yaml
+          bad = False
+          def err(f, msg):
+              global bad
+              bad = True
+              print(f"::error file={f}::{msg}")
+          for f in sys.argv[1:]:
+              try:
+                  doc = yaml.safe_load(open(f, encoding="utf-8")) or {}
+              except yaml.YAMLError as e:
+                  err(f, f"not valid YAML: {e}".replace("\n", " ")); continue
+              if not isinstance(doc, dict) or set(doc) - {"misconfigurations"}:
+                  err(f, "only a misconfigurations: list belongs in a Terraform exception file"); continue
+              entries = doc.get("misconfigurations") or []
+              if not isinstance(entries, list):
+                  err(f, "misconfigurations: must be a list"); continue
+              for i, e in enumerate(entries, 1):
+                  if not isinstance(e, dict) or not str(e.get("id") or "").strip():
+                      err(f, f"entry {i} has no id"); continue
+                  name = e["id"]
+                  if set(e) - {"id", "statement", "expired_at", "paths"}:
+                      err(f, f"{name}: unexpected keys {sorted(set(e) - {'id', 'statement', 'expired_at', 'paths'})}")
+                  if not str(e.get("statement") or "").strip():
+                      err(f, f"{name}: needs statement: — why the risk is accepted")
+                  exp = e.get("expired_at")
+                  if isinstance(exp, str):
+                      try:
+                          exp = datetime.date.fromisoformat(exp)
+                      except ValueError:
+                          exp = None
+                  if not isinstance(exp, datetime.date):
+                      err(f, f"{name}: needs expired_at: YYYY-MM-DD — when it is looked at again")
+                  elif exp > datetime.date.today() + datetime.timedelta(days=366):
+                      err(f, f"{name}: expired_at {exp} is more than a year out — re-approve yearly")
+          sys.exit(1 if bad else 0)
+          PY
+          find . -name .trivyignore.yaml -not -path '*/.terraform/*' -print0 \
+            | xargs -0 -r python3 "$validator" || rc=1
+          roots=$(grep -rlE '^[[:space:]]*(provider[[:space:]]+"|backend[[:space:]]+")' --include='*.tf' . \
+                  | grep -v '/\.terraform/' | xargs -r -n1 dirname | sed 's|^\./||' | sort -u)
+          # Pass 1 — the tree without the Terraform roots (pass 2 scans those with their real values).
+          # Both passes run every scanner: a Dockerfile or manifest inside a root is scanned in pass 2.
+          skip=()
+          for d in $roots; do [ "$d" = . ] || skip+=(--skip-dirs "$d"); done
+          trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --format table \
+            --misconfig-scanners terraform,dockerfile,kubernetes,helm,cloudformation,azure-arm \
+            --ignorefile "$(ignore_for .)" "${skip[@]}" . || rc=1
+          # Pass 2 — each Terraform root with ITS OWN terraform.tfvars / *.auto.tfvars and exceptions.
+          # Trivy reads no tfvars on its own, so without them an ssh_cidrs = ["0.0.0.0/0"] set in
+          # environments/prod/terraform.tfvars passes silently; one --tf-vars list for the whole repo
+          # would give every root the values of every environment, the last one winning.
+          for d in $roots; do
+            args=()
+            for f in "$d/terraform.tfvars" "$d"/*.auto.tfvars; do [ -f "$f" ] && args+=(--tf-vars "$f"); done
+            echo "::group::trivy config $d (${args[*]:-variable defaults}; exceptions: $(ignore_for "$d"))"
+            trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --format table \
+              --misconfig-scanners terraform,dockerfile,kubernetes,helm,cloudformation,azure-arm \
+              --ignorefile "$(ignore_for "$d")" "${args[@]}" "$d" || rc=1
+            echo "::endgroup::"
+          done
+          [ "$rc" = 0 ] || echo "::error::Trivy found HIGH/CRITICAL misconfigurations, or an exception file is invalid — see above"
+          exit "$rc"
+
+      - name: Trivy SARIF (report only)
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        run: |
+          ig=.trivyignore.yaml
+          [ -f "$ig" ] || { ig="$RUNNER_TEMP/trivyignore-sarif.yaml"; printf 'misconfigurations: []\n' > "$ig"; }
+          trivy config --quiet --severity HIGH,CRITICAL --exit-code 0 --format sarif --output trivy.sarif \
+            --ignorefile "$ig" .
 
       # 6) Publish both reports to the Security tab (even when a scan failed).
-      #    Gated on repo visibility: code scanning on a PRIVATE repo requires GitHub Code Security /
-      #    Advanced Security, so on a private repo without it the upload can only fail. A step that
-      #    fails on every single run is worse than no step — people stop reading the colour, and the
-      #    one run that fails for a real reason goes unnoticed. Skipping states the precondition in
-      #    code and needs no edit later: make the repo public, or enable Code Security, and these
-      #    resume on the next run. Findings are not lost meanwhile — Checkov is in the step summary
-      #    (4b) and Trivy still fails the job on HIGH/CRITICAL.
+      #    Code scanning on a PRIVATE repo needs GitHub Code Security / Advanced Security; without it
+      #    the upload can only fail, and a step that fails on every run teaches people to ignore the
+      #    colour. So the uploads run on a public repo, or on a private one where the repo variable
+      #    CODE_SCANNING is 'true' (set it once Code Security is enabled — the workflow cannot detect
+      #    that itself). Findings are not lost meanwhile: Checkov is in the step summary (4b), and
+      #    Trivy fails the job with its table in the log (5).
       - name: Upload Checkov SARIF
-        if: always() && !github.event.repository.private
-        uses: github/codeql-action/upload-sarif@v4
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: checkov.sarif
           category: checkov
       - name: Upload Trivy SARIF
-        if: always() && !github.event.repository.private
-        uses: github/codeql-action/upload-sarif@v4
+        if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           sarif_file: trivy.sarif
           category: trivy-config
