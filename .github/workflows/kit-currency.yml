@@ -1,0 +1,65 @@
+# .github/workflows/kit-currency.yml
+#
+# Keeps the pins the CI/CD kits ship current. An app repo gets Dependabot for its own workflows;
+# the templates here get nothing from it (Dependabot reads .github/workflows, not knowledge/templates),
+# so without this check the kit's pins age silently and every new /app-cicd install starts behind.
+#
+# Red  = a pin is at RISK: affected by an advisory, its SHA is not the tag its comment claims, a tag
+#        pin or :latest, archived upstream, a tool the action cannot install, or a lookup that failed.
+#        Fix the template, then run `/app-cicd --upgrade` in each app repo installed from it.
+# Green = no risk. Newer releases are listed in the run summary as review items, never as failures.
+#
+# A failed scheduled run notifies the person who last edited the `cron:` line.
+
+name: Kit currency
+
+on:
+  schedule:
+    - cron: '17 2 * * 1'   # Mondays 02:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'knowledge/templates/**'
+      - '.claude/skills/app-cicd/scripts/tool-currency.py'
+      - '.github/workflows/kit-currency.yml'
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pins:
+    name: kit pins (tool-currency)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check every pin the kits ship
+        env:
+          GH_TOKEN: ${{ github.token }}   # read-only: releases, tags and advisories of public repos
+        run: |
+          out="$RUNNER_TEMP/currency.txt"
+          rc=0
+          python3 .claude/skills/app-cicd/scripts/tool-currency.py --fail-on-risk \
+            knowledge/templates/app-cicd \
+            knowledge/templates/secret-scan \
+            knowledge/templates/iac-scan \
+            knowledge/templates/ansible \
+            knowledge/templates/claude-review/workflows \
+            .github/workflows > "$out" || rc=$?
+          cat "$out"
+          {
+            echo "### Kit pins — $( [ "$rc" -eq 0 ] && echo 'no risk' || echo 'AT RISK' )"
+            echo
+            echo '```text'
+            cat "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
