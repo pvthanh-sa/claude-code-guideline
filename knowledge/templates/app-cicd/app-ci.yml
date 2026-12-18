@@ -95,7 +95,7 @@ jobs:
           semgrep scan "$@"
       - name: Gate on ERROR severity
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os
           results = json.load(open("semgrep.json"))["results"]
           blocking = {"ERROR", "HIGH", "CRITICAL"}

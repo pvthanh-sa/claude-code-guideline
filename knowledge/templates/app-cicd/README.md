@@ -210,10 +210,10 @@ infra environment.
 | `DEPLOY_NOTIFY_TOPIC` | variable, optional | ecs, static | the **name** of the `chatbot_slack` module's SNS topic (last segment of `chatbot_sns_topic_arn` — the ARN carries the account ID) |
 | `CODEDEPLOY_APPLICATION` | variable | ecs (CODE_DEPLOY) | `codedeploy` input `app_name` (the module has no name output) |
 | `CODEDEPLOY_DEPLOYMENT_GROUP` | variable | ecs (CODE_DEPLOY) | `"<app_name>-dg"` |
-| `GITOPS_REPO` | variable | gitops | `owner/name` of the GitOps repo |
+| `GITOPS_REPO` | variable | gitops | `owner/name` of the GitOps repo — a different one for production (*GitHub setup* step 7) |
 | `GITOPS_KUSTOMIZATION` | variable | gitops | e.g. `apps/<app>/overlays/<env>/kustomization.yaml` |
 | `GITOPS_IMAGE_NAME` | variable | gitops | the `images[].name` that file uses for this app |
-| `GITOPS_APP_CLIENT_ID` / `GITOPS_APP_PRIVATE_KEY` | variable / **secret** | gitops | a GitHub App installed on the GitOps repo only (Contents + Pull requests: write) |
+| `GITOPS_APP_CLIENT_ID` / `GITOPS_APP_PRIVATE_KEY` | variable / **secret** | gitops | per environment: the non-production App (Contents: write) in develop/staging, the production App (Contents + Pull requests: write) in production — each installed on its own GitOps repo only (*GitHub setup* step 7) |
 | `S3_BUCKET` | variable | static | `s3_frontend` → `bucket_name` |
 | `CLOUDFRONT_DISTRIBUTION_ID` | variable | static | `s3_frontend` / `cloudfront` → `cloudfront_distribution_id` |
 | `SITE_URL` / `SMOKE_TEST` | variable, optional | static | the public URL the smoke test loads (default: the distribution's domain) / `false` only for a site the runner cannot reach (IP allow-list, auth) — record why in `docs/cicd-decisions.md` |
@@ -451,10 +451,23 @@ with the variable's name, not halfway through.
    `secret-scan`. A tool replaced in `docs/cicd-decisions.md` brings its own job name.
 6. **Actions settings** — workflow permissions *Read repository contents*; require approval for
    workflows from fork PRs.
-7. **GitOps target** — create the GitHub App (Contents + Pull requests: write), install it on the
-   GitOps repo only, store its client ID / private key in the environments; in the GitOps repo,
-   point the cluster's existing controller at the overlay — `argocd-application.example.yaml` for
-   Argo CD, `flux-kustomization.example.yaml` for Flux.
+7. **GitOps target** — production must be out of reach of the non-production credential. A
+   develop or staging run commits straight to its GitOps branch; if the same App could also write
+   where the production controller syncs, any non-production job — or a dependency running in one —
+   could change production without the PR that is supposed to be the rollout. So:
+   - **two GitOps repos** — one for develop/staging, one for production — and set `GITOPS_REPO` in
+     each GitHub Environment (environment variables override repository ones);
+   - **two GitHub Apps**, each installed on its own GitOps repo only: the non-production App
+     (Contents: write) in the `develop`/`staging` environments, the production App (Contents +
+     Pull requests: write — it pushes a branch and opens the PR) in `production` only;
+   - on the production GitOps repo, a ruleset on the default branch requiring a pull request with an
+     approving review, and nobody in its bypass list. Check it — an empty list means a direct push
+     still lands:
+     `gh api repos/<org>/<prod-gitops-repo>/rules/branches/main --jq '[.[].type]'` must contain
+     `pull_request` (rulesets on a private repo need Pro/Team or above).
+
+   Then point each cluster's existing controller at its overlay — `argocd-application.example.yaml`
+   for Argo CD, `flux-kustomization.example.yaml` for Flux.
 
 ---
 

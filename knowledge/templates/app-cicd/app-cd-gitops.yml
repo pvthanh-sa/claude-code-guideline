@@ -15,6 +15,10 @@
 # therefore a commit you can read, revert and audit:
 #   develop / staging → committed straight to the GitOps repo's default branch (the controller syncs)
 #   production        → a pull request on the GitOps repo; merging it IS the production rollout
+# Production uses its OWN GitOps repo and its OWN GitHub App (GITOPS_REPO, GITOPS_APP_* are set per
+# GitHub Environment), and that repo's default branch requires a reviewed PR with no bypass. One repo
+# or one App for every environment would let a develop run push to production directly — README →
+# GitHub setup, step 7.
 #
 # The image section is identical to app-cd-ecs.yml (why build and deploy share one job: see there).
 name: App CD (GitOps)

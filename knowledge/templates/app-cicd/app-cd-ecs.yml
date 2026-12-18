@@ -372,7 +372,7 @@ jobs:
           APP_SECRETS_ARN: ${{ secrets.APP_SECRETS_ARN }}
           TASK_DEF: ${{ runner.temp }}/task-def.json
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import json, os, re, sys
           env, name, path = os.environ["ENVIRONMENT"], os.environ["CONTAINER_NAME"], os.environ["TASK_DEF"]
           files = {"env": f"deploy/ecs/{env}.env", "secrets": f"deploy/ecs/{env}.secrets"}

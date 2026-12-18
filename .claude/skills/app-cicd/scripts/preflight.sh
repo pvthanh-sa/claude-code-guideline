@@ -68,9 +68,9 @@ if has package.json; then
   { has bun.lock || has bun.lockb; } && pm=bun
   kv node_package_manager "$pm"
   kv node_version_file "$(first_existing .nvmrc .node-version .tool-versions)"
-  kv node_engines "$(python3 -c 'import json;print(json.load(open("package.json")).get("engines",{}).get("node",""))' 2>/dev/null)"
-  kv node_scripts "$(python3 -c 'import json;print(" ".join(sorted(json.load(open("package.json")).get("scripts",{}))))' 2>/dev/null)"
-  deps=$(python3 -c 'import json;d=json.load(open("package.json"));print(" ".join(sorted({**d.get("dependencies",{}),**d.get("devDependencies",{})})))' 2>/dev/null)
+  kv node_engines "$(python3 -I -c 'import json;print(json.load(open("package.json")).get("engines",{}).get("node",""))' 2>/dev/null)"
+  kv node_scripts "$(python3 -I -c 'import json;print(" ".join(sorted(json.load(open("package.json")).get("scripts",{}))))' 2>/dev/null)"
+  deps=$(python3 -I -c 'import json;d=json.load(open("package.json"));print(" ".join(sorted({**d.get("dependencies",{}),**d.get("devDependencies",{})})))' 2>/dev/null)
   fw=""
   for f in next nuxt vite @angular/core react-scripts @sveltejs/kit astro @nestjs/core express fastify; do
     case " $deps " in *" $f "*) fw="$fw $f" ;; esac

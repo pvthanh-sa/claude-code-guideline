@@ -203,7 +203,7 @@ if [ $baseline = 1 ]; then
     chmod -R a+rwX "$out"
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out/src:/src" -w /src "$IMG_SEMGREP" \
       semgrep scan --config p/default --metrics=off --json --quiet -o /src/.semgrep.json >/dev/null 2>&1
-    python3 - "$out/src/.semgrep.json" <<'PY'
+    python3 -I - "$out/src/.semgrep.json" <<'PY'
 import json, sys, collections
 try:
     r = json.load(open(sys.argv[1]))["results"]
@@ -220,7 +220,7 @@ PY
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache -e TMPDIR=/cache -e GRYPE_DB_CACHE_DIR=/cache/db \
       -v "$out/grype-cache:/cache" -v "$out/src:/src:ro" "$IMG_GRYPE" \
       dir:/src "${gargs[@]}" --only-fixed --fail-on high -o json -q > "$out/grype.json" 2>"$out/grype.err"
-    python3 - "$out/grype.json" <<'PY'
+    python3 -I - "$out/grype.json" <<'PY'
 import json, sys, collections
 try:
     m = json.load(open(sys.argv[1]))["matches"]
@@ -246,7 +246,7 @@ PY
             --format json -o /work/trivy.json --input /work/image.tar >/dev/null 2>&1 || trivy_rc=$?
         fi
         [ "$trivy_rc" = 0 ] || echo "trivy   : exited $trivy_rc"
-        python3 - "$out/trivy.json" <<'PY'
+        python3 -I - "$out/trivy.json" <<'PY'
 import json, sys
 try:
     res = json.load(open(sys.argv[1])).get("Results", [])

@@ -306,7 +306,7 @@ jobs:
           STAGE: ${{ runner.temp }}/stage
         run: |
           set -euo pipefail
-          python3 - "$SITE" "$STAGE" "$IMMUTABLE_DIR" <<'PY'
+          python3 -I - "$SITE" "$STAGE" "$IMMUTABLE_DIR" <<'PY'
           import os, re, sys
           site, stage, imm_dir = sys.argv[1], sys.argv[2], sys.argv[3].strip("/")
           token = re.compile(r"[.-]([A-Za-z0-9_]{8,})(?:\.[A-Za-z0-9]{1,8})+$")
@@ -362,7 +362,7 @@ jobs:
           url="${SITE_URL:-}"
           [ -n "$url" ] || url="https://$(aws cloudfront get-distribution --id "$CLOUDFRONT_DISTRIBUTION_ID" \
                                           --query Distribution.DomainName --output text)"
-          python3 - "$url" <<'PY'
+          python3 -I - "$url" <<'PY'
           import html.parser, sys, urllib.error, urllib.parse, urllib.request
           base = sys.argv[1].rstrip("/") + "/"
           def get(url):
