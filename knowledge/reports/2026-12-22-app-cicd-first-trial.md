@@ -5,7 +5,7 @@ without a GitHub remote. The trial reported 35 findings (F1–F35). Each one was
 anything was changed; the ones that hold are fixed in the kit, and one does not hold.
 
 **Result: 34 hold and are fixed · 1 does not hold (F29) · 2 of the report's own statements corrected
-(F15, F16) · 4 more defects found while re-checking (N1–N4).**
+(F15, F16) · 5 more defects found while re-checking (N1–N5).**
 
 What this proves and what it does not: every script and workflow step below was run on this machine —
 against fixtures, clones of the trial's repos, a fake S3 endpoint, a stub `gh`, and the real AWS CLI's
@@ -72,8 +72,9 @@ Simulated: 6 packaging and 11 deploy cases.
 |---|---|---|---|
 | **N1** | high | `tool-currency.py` read only GitHub's advisory **database** for an action. A maintainer's advisory reaches it days or weeks later: `GHSA-r4rr-x8p7-qv2x` (codeql-action) and `GHSA-3p87-cmgv-85j2` (claude-code-action), both HIGH, returned 404 there while the script said "none affect this version" | Reads the repo's own advisories as well |
 | **N2** | medium | Its range parser read `>= v0.69.0 && < v0.70.0` as `>= v0.69.0`, a false alarm on every newer Syft; it also ignored `and` / `or` | Rewritten; a range it cannot read is reported for a person to read. 19 cases + every advisory of 12 repos |
-| **N3** | high | `claude-code-action` v1.0.258 in the PR-review kit is affected by `GHSA-3p87-cmgv-85j2` (untrusted PR content can run commands or reach credentials) | v1.0.298. That release changes tag mode's default permission mode to `auto`; the automatic review sets `acceptEdits` explicitly, as before. The kit's arguments were run through the action's own parser |
+| **N3** | high | `claude-code-action` v1.0.258 in the PR-review kit is affected by `GHSA-3p87-cmgv-85j2` (untrusted PR content can run commands or reach credentials) | v1.0.298. That release changes tag mode's default permission mode to `auto`; both workflows set `acceptEdits` explicitly, as before. The kit's arguments were run through the action's own parser |
 | **N4** | low | `codeql-action` v4.39.4 in App CI and `iac-scan.yml` is in the range of `GHSA-r4rr-x8p7-qv2x`. The kit uses only `upload-sarif`; the leak is in `init` with registry credentials, so nothing was exposed | v4.39.7 |
+| **N5** | medium | The baseline's Trivy scan filtered secrets by severity too, so a Slack webhook in an image layer passed `--local`, where that scan is the gate. CI was right: it scans secrets unfiltered | Any secret counts, as in CI. The same image: PASS before, FAIL now |
 
 `sbom-action` in the ECS and GitOps templates also let the action choose its Syft version; it is pinned now.
 

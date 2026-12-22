@@ -241,7 +241,9 @@ if [ $baseline = 1 ]; then
         -c core.hooksPath=/dev/null commit -qm baseline
       echo "scanning HEAD + $extra uncommitted file(s)"
     fi
-    chmod -R a+rwX "$out"
+    # The modes a CI checkout has, whatever this machine's umask: a Dockerfile step that runs as a
+    # non-root user must be able to read its files. $out itself stays 0700.
+    chmod -R u=rwX,go=rX "$out/src"
 
     # Same arguments as secret-scan.yml. Rule, place and fingerprint only — never the value.
     blargs=(); [ -f "$out/src/.gitleaks.toml" ] && blargs=(--config /work/src/.gitleaks.toml)
@@ -319,15 +321,17 @@ PY
       if docker build -q -f "$out/src/$dockerfile" -t "$img" "$out/src" >/dev/null 2>"$out/build.err"; then
         # The pinned Trivy image scans a saved copy of the image — never the Docker socket, which
         # would hand the container the host's daemon.
-        docker save -o "$out/image.tar" "$img" && chmod a+r "$out/image.tar"
+        docker save -o "$out/image.tar" "$img"
         trivy_rc=0
+        # No --severity: it would drop secrets as well, and most secret rules are MEDIUM or LOW. CI blocks
+        # any secret, and HIGH/CRITICAL vulnerabilities with a fix; the count below does the same.
         if [ "$(pick trivy "$IMG_TRIVY")" = local ]; then
-          TRIVY_CACHE_DIR="$cache/trivy" trivy image -q --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+          TRIVY_CACHE_DIR="$cache/trivy" trivy image -q --scanners vuln,secret --ignore-unfixed \
             --format json -o "$out/trivy.json" --input "$out/image.tar" >/dev/null 2>"$out/trivy.err" || trivy_rc=$?
         else
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache -e TRIVY_CACHE_DIR=/cache/trivy \
             -v "$cache:/cache" -v "$out:/work" "$IMG_TRIVY" \
-            image -q --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+            image -q --scanners vuln,secret --ignore-unfixed \
             --format json -o /work/trivy.json --input /work/image.tar >/dev/null 2>"$out/trivy.err" || trivy_rc=$?
         fi
         [ "$trivy_rc" = 0 ] || echo "trivy   : exited $trivy_rc — $(tail -1 "$out/trivy.err" | cut -c1-300)"
@@ -337,7 +341,7 @@ try:
     res = json.load(open(sys.argv[1])).get("Results", [])
 except Exception as e:
     print(f"trivy   : could not run ({e})"); raise SystemExit(2)
-v = sum(len(r.get("Vulnerabilities") or []) for r in res)
+v = sum(x.get("Severity") in ("HIGH", "CRITICAL") for r in res for x in r.get("Vulnerabilities") or [])
 s = sum(len(r.get("Secrets") or []) for r in res)
 print(f"trivy   : {v} fixable HIGH/CRITICAL vulnerabilit(ies), {s} secret(s) in layers — {v + s} would block")
 raise SystemExit(1 if v + s else 0)
