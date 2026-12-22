@@ -81,6 +81,7 @@ INHERIT_ONE = ("--plugin-dir", "--settings", "--setting-sources")
 INHERIT_BOOL = ("--strict-mcp-config",)
 
 STATE_LINE = re.compile(r"^[`*\s]*OFFLOAD-STATE:\s*(done|needs-input|blocked)[`*\s.]*$", re.I)
+SLASH_COMMAND = re.compile(r"^/[A-Za-z][\w:.-]*(\s|$)")  # "/infra-review env", not "/home/x.log"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
 
@@ -168,6 +169,26 @@ def child_env(extra=None):
     # minutes and drops the partial result. The wall-clock limit bounds a run instead.
     env["CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"] = "0"
     return env
+
+
+def workflow_dirs(inherited):
+    """`--add-dir` for the user-level workflow scripts, so a skill's Workflow `scriptPath` resolves.
+
+    Skills such as /infra-review run `~/.claude/workflows/<name>.js`. Outside the working directory
+    the worker's tools refuse that path, and the skill falls back to pasting the whole script
+    inline. Both the directory and the targets of its symlinks are added, because either path may
+    be the one the tool checks.
+    """
+    root = os.path.expanduser("~/.claude/workflows")
+    if not os.path.isdir(root):
+        return []
+    dirs = [root] + [os.path.dirname(os.path.realpath(os.path.join(root, f))) for f in sorted(os.listdir(root))]
+    seen, flags = set(inherited), []
+    for d in dirs:
+        if os.path.isdir(d) and d not in seen:
+            seen.add(d)
+            flags += ["--add-dir", d]
+    return flags
 
 
 def parent_launch():
@@ -521,6 +542,11 @@ def cmd_turn(args, project, parent, parent_cwd, inherited):
         # A session is found by id only from the directory it was started in.
         if parent_cwd and project != os.path.realpath(parent_cwd):
             die(f"--fork runs in the directory the calling session was started in ({parent_cwd}); drop --project")
+        # A slash command runs only when it is the first thing in the prompt; a fork puts its
+        # preamble first, so the worker would read the command as text and could not run it.
+        if SLASH_COMMAND.match(request):
+            die("a slash command cannot open a forked conversation: send it with --new, or in the "
+                "continued conversation (send a hand-off note as its own turn first)")
         mode = "fork"
     elif args.new or not state or state.get("project") != project or not state.get("child"):
         mode = "new"
@@ -551,7 +577,7 @@ def cmd_turn(args, project, parent, parent_cwd, inherited):
         cmd += ["--resume", sid]
     else:
         cmd += ["--resume", parent, "--fork-session", "--session-id", sid]
-    cmd += inherited
+    cmd += inherited + workflow_dirs(inherited)
     if args.allow:
         cmd += ["--allowedTools", *args.allow]
     cmd += ["--disallowedTools", *DENY]
@@ -591,7 +617,7 @@ def cmd_turn(args, project, parent, parent_cwd, inherited):
             f.write(text + "\n")
         save_state(spath, {
             "child": res.get("session_id") or init.get("session_id") or sid,
-            "project": project, "model": model, "effort": effort, "turns": turn,
+            "project": project, "model": model, "resolved_model": init.get("model"), "effort": effort, "turns": turn,
             "forked_from": parent if mode == "fork" else (state or {}).get("forked_from") if mode == "continue" else None,
             "last_answer": base + ".md",
             "updated": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -663,8 +689,8 @@ def main():
     p.add_argument("--fork", action="store_true", help="start the worker as a copy of the calling session's conversation")
     p.add_argument("--parent", help="calling session id (default: $CLAUDE_CODE_SESSION_ID)")
     p.add_argument("--project", help="directory the worker runs in (default: the current one)")
-    p.add_argument("--timeout", type=int, default=int(os.environ.get("OFFLOAD_CHAT_TIMEOUT_SECONDS", "3600")),
-                   help="wall-clock limit in seconds (default 3600)")
+    p.add_argument("--timeout", type=int, default=int(os.environ.get("OFFLOAD_CHAT_TIMEOUT_SECONDS", "10800")),
+                   help="wall-clock limit in seconds (default 10800)")
     p.add_argument("--allow", action="append", default=[], metavar="RULE",
                    help="pre-approve a permission rule for this turn, e.g. 'Bash(make test:*)'")
     p.add_argument("--check", action="store_true", help="verify the token and the instrument; run nothing")

@@ -86,6 +86,9 @@ tiny request (a few seconds), and prints a short how-to. Then you chat as usual:
 - a slash command must follow `/offload`: `/offload /iac-implement envs/dev`. Typed alone, it runs
   in this session;
 - `/offload --model … --effort …` switches the model or effort and keeps the conversation;
+- `opus`, `fable`… mean the newest version Claude Code knows, resolved again at every turn: after an
+  update of Claude Code the same conversation answers on the new version. To stay on one version, give
+  its full id: `--model claude-opus-5-5`. The status line shows the version of the last turn;
 - "offload thế nào rồi?" shows the status, and "dừng offload" returns to normal chatting.
 
 **Knowing it is on.** The status line under the prompt shows `⇄ offload · <model> · <effort> ·
@@ -118,17 +121,16 @@ or for starting a fresh worker on a new topic.
  admin session ◀──(3) SendMessage: "offload answer — …"──────┘
 ```
 
-**(1) The line for the user.** The admin writes it out, ready to type, filled in with its own
-session name:
+**(1) The line for the user**, only when offload is not on yet in the implement session:
 
 ```
 ▶ Gõ vào session <implement-session-name>:
-/offload --model <fable|opus|sonnet|haiku> --effort <low|medium|high|xhigh|max> --from <admin-session-name>
+/offload --model <fable|opus|sonnet|haiku> --effort <low|medium|high|xhigh|max>
 ```
 
 The user only chooses the model and the effort. The admin may recommend a pair with one line of
-reasoning, but the user decides. `--from <admin-session-name>` is the part that lets the admin
-drive the session afterwards. Without it, the implement session relays only what the user types.
+reasoning, but the user decides. Nothing about the admin is registered: once offload is on, the
+admin just sends its tasks.
 
 **(2) Sending a task.** `SendMessage` to the implement session's name. The first line should be the
 task itself. The text is passed to the worker verbatim, so write it as you would brief a capable
@@ -164,8 +166,8 @@ The implement session also shows every answer to the user, so the user can follo
   `terraform apply/destroy/import`, state changes, a real `ansible-playbook` run, deploys and
   messages are refused in the worker and left to the user with the exact command. This is the
   pipeline's "the human runs it", unchanged.
-- **Do not message sessions that are not part of the flow.** A session relays messages only from
-  the `--from` session; anything else is reported to its user and not acted on.
+- **Do not message sessions that are not part of the flow.** A session with offload on relays any
+  task it is sent, on the company account.
 
 ## 6. What the worker does differently from a session
 
@@ -179,15 +181,17 @@ The skill routes a request to **this session instead of the worker** when the wo
 - it is an interview: `/spec-architect` headless writes a spec marked
   `DRAFT — Phase 1 not interviewed`;
 - it depends on something only the session can see: a pasted image not on disk, a directory added
-  with `/add-dir` mid-session;
-- `/infra-review` and `/infra-document` have their own `--offload` flag; use that.
+  with `/add-dir` mid-session.
 
 This session does it itself, without leaving relay mode, and says so in one line. It can also
 do just the blocking step (the login, the MFA) and hand the rest to the worker. What it did is
 kept as a short note, facts only and never a secret, and the next request to the worker starts
 with that note, so the worker knows what was already done.
 
-Otherwise the worker works as a session would. Some things to know:
+Otherwise the worker works as a session would, pipeline stages included:
+`/offload /infra-review envs/dev --deep` runs the review in the worker, which stops at G4 and asks
+in its answer; the go / fix / no-go is the next message. A slash command must open the prompt, so
+it is never the first turn of a fork. Some things to know:
 
 - **Approvals.** A command that would have asked for approval is refused and listed instead. With
   the user's yes, it is allowed on the next turn.
@@ -217,7 +221,7 @@ Measured 2026-11-16 on Claude Code 2.1.325, against the real company token:
 - Playwright: with the session's browser holding its profile, the old behaviour failed with
   `Browser is already in use`; with the worker's own profile, the page was read;
 - **admin → implement**: a background session started with
-  `/offload --model haiku --effort low --from <admin>` received a task by `SendMessage`, relayed it
+  `/offload --model haiku --effort low` received a task by `SendMessage`, relayed it
   to the worker, and sent `offload answer — DONE — haiku · turn 1` with the answer back to the admin.
 
 Not exercised yet: the menu path (`/offload` with no tags), and a refused command approved through
@@ -231,7 +235,7 @@ the implement session.
 | `refusing to run: … did not exist — a template was created` | Paste the token over the placeholder in `~/.claude-review.env`. |
 | `FAILED — … 401` | Token expired or revoked: `claude setup-token` again as the company account. |
 | `FAILED — … 429` | The company account is out of usage for now. It says when it resets. |
-| The admin's messages are never relayed | `--from` missing or a different name. Check the name in `ListAgents`, then have the user type the line again with the right `--from`. Also check §2 "same permission mode": a session in another mode holds messages for approval. |
+| The admin's messages are never relayed | Offload is not on in that session (its status line shows it): the user types `/offload` there. Or the two sessions run in different permission modes (§2): a session in another mode holds messages for approval. |
 | `the previous turn of this conversation is still running` | One turn at a time. Wait for the answer. |
 | An answer is missing what a connector would show | claude.ai connectors are off in the worker on purpose. That task belongs in a session. |
 | Offload is on but the session answers things itself | The routing hook (§2 step 7) is missing, or the session predates it: add it, restart, type `/offload` again. Every answer kept in the session should start with "Làm ở session này". |

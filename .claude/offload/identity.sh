@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Offload identity — sourced by run.sh and chat.sh, never executed.
+# Offload identity — sourced by chat.sh, never executed.
 #
 #   . identity.sh && offload_identity
 #
@@ -7,9 +7,6 @@
 # exports CLAUDE_CODE_OAUTH_TOKEN, sets ENVFILE, and removes every variable that outranks the token
 # in Claude Code's authentication order. Exits 1, naming the fix, when the file is missing, empty
 # or still a placeholder. The token is never printed.
-#
-# One copy on purpose. The runners must agree on which credential a child may use: a scrub list
-# that differs between them is a child running, silently, on the caller's own credential.
 offload_identity() {
   ENVFILE="${CLAUDE_OFFLOAD_ENVFILE:-$HOME/.claude-review.env}"
   local tok mode v

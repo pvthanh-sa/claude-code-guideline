@@ -1031,7 +1031,7 @@ person who last edited its `cron:` line gets the notification.
 /infra-review environments/dev-care-hub            # normal re-review: single pass + auto baseline
 /infra-review environments/dev-care-hub --deep     # first review / deep audit: loop-until-dry
 /infra-review environments/dev-care-hub --live     # also cross-check the DEPLOYED stack (read-only)
-/infra-review environments/dev-care-hub --deep --offload   # same review, run on another account's token
+/offload /infra-review environments/dev-care-hub --deep   # same review, on the company account's token
 ```
 
 Flags (you rarely need more than `--deep`):
@@ -1040,7 +1040,6 @@ Flags (you rarely need more than `--deep`):
 - `--baseline <report>` — force a specific prior report as the comparison (default: auto-detects the latest `docs/reviews/<env>-*.md`).
 - `--no-baseline` — review with **no** comparison (drops the RESOLVED/NEW/STILL-OPEN labels).
 - `--note "<what changed>"` — record what you just changed: it's written into the report **and** points the finders at that change (still full-scan). Use it on a re-review after editing the IaC.
-- `--offload` — **optional**; run the whole stage in a separate headless process on a second account's token, so the review's tokens are not spent on your session. Combines with every flag above — see [below](#run-the-stage-on-another-accounts-token---offload).
 
 ### What each run does
 
@@ -1063,7 +1062,7 @@ run in pieces.
 | Drop `--deep` unless you need recall | One pass is right for a re-review; `--deep` is for a first audit or a periodic sweep. |
 | Narrow the target | `environments/<env>` = Terraform only (3 reviewers); the repo root = both (4). Review the half you changed. |
 | **Run one reviewer per session** | `args.only: ["security"]` today, `args.only: ["infra","ansible"]` + `args.priorFindings` tomorrow. The skill persists `docs/reviews/.partial-<env>.json` between them and merges + dedupes on the way in. |
-| **Run it on another account** | `--offload` moves the whole stage to a second account's token. Your session spends a few thousand tokens to start it and read the report. See the next section. |
+| **Run it on another account** | `/offload /infra-review …` runs the whole stage on the company account's token; your session only relays. See the next section. |
 
 > `resumeFromRunId` is NOT the resume mechanism here. It replays only agents that **completed** — a
 > round-1 failure caches nothing and re-runs the whole thing at full price. The partial-state file is
@@ -1073,89 +1072,35 @@ run in pieces.
 > tell a token limit from a missing definition. Check the run's `<failures>` block or `/workflows`
 > before acting on its advice — reinstalling agents does nothing for a token limit.
 
-### Run the stage on another account's token (`--offload`)
+### Run the stage on the company account (`/offload`)
 
-A session's own subagents and workflows always run on that session's account. `--offload` gets
-around that the only way there is: it starts a **separate headless Claude Code process** that
-authenticates with a second account's token and runs the unchanged stage there. Your session starts
-it, waits, and presents the gate.
-
-```
-/infra-review environments/dev-care-hub --deep --live --offload
-/infra-document environments/dev-care-hub --offload
-```
-
-It exists for **Stage 4 and Stage 5 only**. Both read the stack and write a report or
-documentation, and neither needs you mid-run. The other stages interview you, write infrastructure
-code or stop for your approval, so they stay in the session you are watching.
-
-**One-time setup** — with the second account run `claude setup-token`, then put the token in
-`~/.claude-review.env` (outside every repository, `chmod 600`):
+A session's own subagents and workflows always run on that session's account. To spend another
+account's tokens instead, run the stage through the generic `/offload` skill — no stage needs a flag
+of its own:
 
 ```
-CLAUDE_CODE_OAUTH_TOKEN=<the token>
+/offload /infra-review environments/dev-care-hub --deep --live
+/offload /infra-document environments/dev-care-hub
 ```
 
-Then prove it on your machine. The self-test checks the disk, not the child's word: the token
-authenticates, the Workflow tool runs in print mode, an edit to a `.tf` file is refused, a
-documentation file can be written, and `git add` is refused.
+The worker runs the unchanged stage skill on the company token, in the same directory with the
+same `CLAUDE.md`, settings, skills, agents and MCP servers. It stops at **G4 / G5** and asks in its
+answer, which your session shows verbatim; your go / fix / no-go is the next message, so approved
+fixes are made on the company account too. The report and docs land where they always do, and a
+partial review resumes from `docs/reviews/.partial-<env>.json` when you send the same command again.
 
-```bash
-"$(readlink -f ~/.claude/skills/infra-review)/../../offload/run.sh" --selftest
-```
+- Send it **as its own message, starting with `/offload /…`**: a slash command runs only when it
+  opens the prompt, so it is never the first turn of a forked worker.
+- **`--live`**: an expired AWS session comes back as a blocked turn — log in in your session, then
+  send the command again. An `aws` read outside the project's allow list is refused and listed;
+  approve it for the next turn.
+- Setup (token file, skill link, status line), cost and troubleshooting:
+  [`offload-guide.md`](offload-guide.md).
 
-**What happens on a run**
-
-1. Your session starts the runner in the background and tells you so. Nothing else is spent here
-   while it works; a progress line is written to a log every 30 seconds.
-2. The child loads the project as your session does (`CLAUDE.md`, settings and their deny rules,
-   skills, agents, MCP servers) and runs `/infra-review` or `/infra-document` exactly as written.
-   It cannot ask a question, so it ends where the human gate begins.
-3. When it exits, your session reads a ten-line summary (status, duration, cost estimate, anything
-   the fence refused), checks that the files it names exist and are new, and presents **G4 / G5
-   here**. Fixes you approve are made in your session, as always.
-
-The stage's files land where they always do (`docs/reviews/<env>-<date>.md`,
-`docs/infrastructure.md`, diagrams), so Stage 5 still picks up the saved review. A partial review
-resumes the same way: run the command with `--offload` again and the child continues from
-`docs/reviews/.partial-<env>.json`.
-
-**The fence.** The child writes its stage's output under `docs/` (and `README.md` for Stage 5) and
-is refused any edit to code or configuration file types. The Bash verbs that change git history,
-Terraform state or cloud resources are denied. That last part is a list, not a proof — it stops a
-slip, and the project's own deny rules sit on top of it. The launcher also checks the disk
-afterwards: a child that reports success without its files being there is reported as
-`INCOMPLETE`, not as done.
-
-> **A session that was already open must reload its skills first.** Run `/reload-skills`, then
-> type `/infra-review` and check that the argument hint ends in `[--offload]`. A session still
-> holding the old skill text ignores the flag and runs the review inline, on its own account.
-
-> Measured 2026-11-14 on a real Terraform env, both on the offload account: a single-reviewer
-> `/infra-review --only cost` finished in 5 minutes (CLI estimate $2.30) with the report and the
-> partial-state file on disk; `/infra-document` finished in 9 minutes (estimate $4.45) with the
-> document, two diagrams, their re-exported PNGs and the README, and no code file touched.
-> Typed in a live session on 2026-11-15 (`--only cost --offload`): 6 minutes, estimate $2.58, G4
-> presented in the calling session, which read the skill text, the instructions for this mode, the
-> summary and the first 45 lines of the report. A full single-pass review (three reviewers, with a
-> baseline) wrote its report after 23 minutes: 589k tokens across the reviewer agents, every
-> reviewer returned, no command refused. `--deep` and `--live` have not been measured through
-> this path yet.
-
-> **`--live` is checked before it starts.** The launcher verifies a valid AWS session for the
-> read-only profile and for the terraform backend profile, and refuses to start when one has
-> expired — inline you would log in mid-run, headless nobody can. Reads under the read-only
-> profile are pre-approved for the same reason. Add `--dry-run` in front of `--` on the launcher
-> to see every pre-flight result without starting anything.
-
-> **A run limited with `--only` is reported as complete, with its scope spelled out.** The summary
-> carries a `scope:` line naming the reviewers that ran and the ones that were **not examined**,
-> and the result's `recommendation` is the literal `partial` rather than a go/no-go. `PARTIAL` as a
-> status is reserved for a run where something that was asked for did not finish.
-
-> Each child start costs about 30k tokens of project context before it does anything. Offload a
-> whole stage, never a small question. Settings, output locations and troubleshooting:
-> [`.claude/offload/README.md`](../.claude/offload/README.md).
+> Measured 2026-11-14/15 through the former stage-specific launcher, which ran the same headless
+> `claude -p` on the same token: `/infra-review --only cost` in 5–6 minutes, `/infra-document` in 9,
+> a full single-pass review (three reviewers, baseline) wrote its report after 23 minutes with
+> 589k tokens across the reviewer agents.
 
 ### Optional: review the live stack (`--live`)
 
@@ -1253,12 +1198,11 @@ diagram, so the team has one source of truth that stays in sync with the code.
 
 ```
 /infra-document environments/dev-care-hub
-/infra-document environments/dev-care-hub --offload    # same stage, run on another account's token
+/offload /infra-document environments/dev-care-hub   # same stage, on the company account's token
 ```
 
-`--offload` works here as it does for Stage 4 — see
-[Run the stage on another account's token](#run-the-stage-on-another-accounts-token---offload).
-The child can write documentation files and nothing that is code.
+`/offload` works here as it does for Stage 4 — see
+[Run the stage on the company account](#run-the-stage-on-the-company-account-offload).
 
 ### 2. What Claude does
 
@@ -1435,7 +1379,7 @@ cd ~/Documents/Devops/<server-repo> && claude
 #   → YOU: gh environments/vars/secrets (printed commands), branch, PR, required checks, merge = deploy
 /infra-review environments/dev-care-hub                    # G4: parallel review (add --deep = loop-until-dry)
 #   add --live to also check the DEPLOYED stack read-only (drift + live posture; read-only profile → no prompts)
-#   add --offload (G4 and G5 only) to run the stage on another account's token instead of this session's
+#   prefix any stage with /offload to run it on the company account's token (knowledge/offload-guide.md)
 /infra-document environments/dev-care-hub                  # G5: living doc + validated drawio + auto-exported PNG
 #   → review doc + infra.png, commit docs/  (fallback: export PNG + delete Mermaid manually)
 /secret-scan --setup                                       # G6: install guardrail (once per project)
@@ -1536,10 +1480,8 @@ cd ~/Documents/Devops/<server-repo> && claude
 | `verify.sh` exits 1 saying "the verification gates cannot run" | A required tool is missing AND could not be installed. Read the `cause:` line: usually no virtualenv/pyenv/pipx (create one — it prints the two commands), or `--no-install` was passed. This is deliberately a FAIL, not a skip. |
 | `pyenv: ansible-lint: command not found` — but `command -v` finds it | A pyenv **shim**: the tool was installed into a different pyenv version than the one this directory resolves to. `pyenv version-name` here vs where you installed; fix with `pyenv local <that version>` in the project, or re-run `bootstrap-ansible.sh --ensure` to install into the active one. This is why every check runs `<tool> --version` instead of trusting `command -v`. |
 | `/infra-review` says "contains neither Terraform nor Ansible" | Wrong target. The preflight looks for `*.tf` and for `ansible.cfg` / `site.yml` / `roles/*/tasks/` / `playbooks/` / `group_vars/`. Point it at the repo root for a mixed repo, or at the env dir for Terraform only. |
+| `/offload /infra-review …` comes back blocked or with refused commands | An expired AWS session (log in in your session, send again) or a read outside the allow list (approve it for the next turn). See [`offload-guide.md`](offload-guide.md) troubleshooting. |
 | `/infra-review --live` still prompts on some AWS reads                 | The shipped `.claude/settings.json` bundle auto-approves the common read verbs, but a read outside it (or a stale copied `settings.json`) will prompt. Quick fix: add `"Bash(aws *)"` to `.claude/settings.local.json` (personal, gitignored) — safe because `--live` runs under the read-only `.mcp.json` profile. Never use `--dangerously-skip-permissions` (drops the destroy/apply guard). If it prompts because `.mcp.json` has **no** AWS profile, configure the read-only MCP profile ([`aws-iam-mcp-setup.md`](aws-iam-mcp-setup.md)) first. See Step 4 "review the live stack". |
-| `--offload` was ignored and the stage ran inline, on this session's account | The session loaded the skill before the flag existed. Run `/reload-skills`, then check that the argument hint of `/infra-review` ends in `[--offload]` before passing the flag. |
-| `--offload` ends `PARTIAL` or `INCOMPLETE` with permission denials | The summary names what the fence refused. A write the stage legitimately needs must be allowed in `.claude/offload/run.sh`, deliberately; see its README. A partial review resumes by running the same command again. |
-| `--offload` refuses to start: `the pre-flight probe failed` | The token in `~/.claude-review.env` is expired or revoked (`claude setup-token` again), or that account cannot use the pinned model: `OFFLOAD_MODEL=opus OFFLOAD_EFFORT=high`. |
 
 ---
 

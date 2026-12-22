@@ -3,15 +3,10 @@ name: infra-review
 description: 'Stage 4 of the DevOps pipeline. Run a parallel, stack-aware review of an environment via the infra-review Workflow — Terraform gets security + infra-best-practice + cost, Ansible gets security + idempotency/secrets/privilege/targeting, a mixed repo gets all four in one report — save it to docs/reviews/<env>-<date>.md, present one synthesized severity-ranked go/no-go — baseline-aware on re-reviews, labeling each finding RESOLVED/NEW/STILL-OPEN vs the prior report — optionally cross-checking the deployed stack read-only with --live (drift + live-only findings), and STOP at human gate G4. Never edits code or applies without explicit approval.'
 disable-model-invocation: true
 allowed-tools: Read, Glob, Grep, Bash, Workflow
-argument-hint: '[target-dir] [--deep] [--live] [--only security,infra,ansible,cost] [--baseline <prior-report> | --no-baseline] [--note "<what changed>"] [--offload]'
+argument-hint: '[target-dir] [--deep] [--live] [--only security,infra,ansible,cost] [--baseline <prior-report> | --no-baseline] [--note "<what changed>"]'
 ---
 
 # Infra Review — Stage 4 (Review gate)
-
-> **`--offload` (optional).** If `$ARGUMENTS` contains `--offload`, read `offload.md` in this
-> skill's base directory and follow **that** instead of the phases below: it runs this whole
-> stage in a separate headless process on the offload token, and this session only presents
-> Gate G4. Without the flag, ignore this note — nothing below changes.
 
 Run the final review across several independent perspectives **in parallel**, then hand the
 human one consolidated report to decide go / fix / no-go.

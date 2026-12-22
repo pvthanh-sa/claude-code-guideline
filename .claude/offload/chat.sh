@@ -10,7 +10,7 @@
 #   chat.sh --status                           # the conversation this session would continue
 #   chat.sh --end                              # forget it; the next request starts a new one
 #
-# This file only settles WHO the child is (identity.sh, shared with run.sh) and refuses to nest.
+# This file only settles WHO the child is (identity.sh) and refuses to nest.
 # Everything else — conversation state, the child's event stream, the summary — is chat.py.
 set -euo pipefail
 

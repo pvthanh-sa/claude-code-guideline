@@ -38,7 +38,8 @@ def main():
     if not state and not running:
         return
     state = state or {}
-    parts = ["⇄ offload", state.get("model") or "default", state.get("effort") or "default"]
+    model = state.get("resolved_model") or state.get("model") or "default"
+    parts = ["⇄ offload", model.removeprefix("claude-"), state.get("effort") or "default"]
     turns = state.get("turns", 0)
     parts.append(f"lượt {turns}" if turns else "chưa gửi")
     line = " · ".join(parts) + (" · đang chạy…" if running else "")
