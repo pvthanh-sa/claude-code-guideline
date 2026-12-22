@@ -171,24 +171,36 @@ def child_env(extra=None):
     return env
 
 
-def workflow_dirs(inherited):
-    """`--add-dir` for the user-level workflow scripts, so a skill's Workflow `scriptPath` resolves.
+def workflow_dirs(inherited, project):
+    """Read access to the user-level workflow scripts: (`--add-dir` flags, deny rules).
 
     Skills such as /infra-review run `~/.claude/workflows/<name>.js`. Outside the working directory
     the worker's tools refuse that path, and the skill falls back to pasting the whole script
-    inline. Both the directory and the targets of its symlinks are added, because either path may
-    be the one the tool checks.
+    inline. The directory and the targets of its symlinked scripts are added, because either path
+    may be the one the tool checks. `--add-dir` grants writing too, so writing is denied again,
+    except inside the project itself, where the worker may be asked to edit those very scripts.
     """
-    root = os.path.expanduser("~/.claude/workflows")
+    home = os.path.realpath(os.path.expanduser("~"))
+    root = os.path.join(home, ".claude", "workflows")
     if not os.path.isdir(root):
-        return []
-    dirs = [root] + [os.path.dirname(os.path.realpath(os.path.join(root, f))) for f in sorted(os.listdir(root))]
-    seen, flags = set(inherited), []
+        return [], []
+    scripts = [os.path.join(root, f) for f in sorted(os.listdir(root)) if f.endswith(".js")]
+    dirs = [root] + [os.path.dirname(os.path.realpath(f)) for f in scripts if os.path.isfile(f)]
+    # A project that contains ~/.claude ($HOME itself) is no reason to open the scripts for writing.
+    at_home = os.path.join(home, ".claude", "").startswith(os.path.join(project, ""))
+    seen, flags, deny = set(inherited), [], []
     for d in dirs:
-        if os.path.isdir(d) and d not in seen:
-            seen.add(d)
-            flags += ["--add-dir", d]
-    return flags
+        # A script linked from a broad directory must not open that directory: nothing that is or
+        # contains ~/.claude, and nothing that holds a .claude of its own.
+        too_broad = os.path.join(home, ".claude", "").startswith(os.path.join(d, "")) \
+            or os.path.isdir(os.path.join(d, ".claude"))
+        if d in seen or too_broad:
+            continue
+        seen.add(d)
+        flags += ["--add-dir", d]
+        if at_home or not os.path.join(d, "").startswith(os.path.join(project, "")):
+            deny.append(f"Edit(/{d}/**)")  # `//abs/path` is the absolute form; covers Write too
+    return flags, deny
 
 
 def parent_launch():
@@ -577,10 +589,11 @@ def cmd_turn(args, project, parent, parent_cwd, inherited):
         cmd += ["--resume", sid]
     else:
         cmd += ["--resume", parent, "--fork-session", "--session-id", sid]
-    cmd += inherited + workflow_dirs(inherited)
+    workflow_flags, workflow_deny = workflow_dirs(inherited, project)
+    cmd += inherited + workflow_flags
     if args.allow:
         cmd += ["--allowedTools", *args.allow]
-    cmd += ["--disallowedTools", *DENY]
+    cmd += ["--disallowedTools", *DENY, *workflow_deny]
 
     print(f"==> offload: {mode} conversation {sid[:8]} (turn {turn}) in {project}", file=sys.stderr)
     print(f"==> offload: follow it with: tail -f {base}.log", file=sys.stderr)
