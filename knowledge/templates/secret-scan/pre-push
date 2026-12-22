@@ -49,12 +49,14 @@ tracked_secret_paths() {
     esac
     b=$(basename "$f")
     for pat in $SECRET_PATHS; do [ "$b" = "$pat" ] && { echo "$f"; break; }; done
+    # Every mode file counts (.env.local, .env.production …): Vite, Next and dotenv all load them.
+    case "$b" in .env.*) echo "$f" ;; esac
     case "$f" in
       */.vault_pass*|.vault_pass*)            echo "$f" ;;
       */group_vars/*/vault*|group_vars/*/vault*)  echo "$f" ;;
       */host_vars/*/vault*|host_vars/*/vault*)    echo "$f" ;;
       */backend-*.hcl|backend-*.hcl)          echo "$f" ;;
-      *.pem|*.p12|*.pfx)                      echo "$f" ;;
+      *.pem|*.key|*.p12|*.pfx)                echo "$f" ;;
       *.tfstate|*.tfstate.backup)             echo "$f" ;;
       tfplan*|*/tfplan*|*.tfplan*)            echo "$f" ;;
     esac
@@ -70,7 +72,7 @@ if [ -n "$OFFENDERS" ]; then
   echo "   a bare high-entropy string that matches no rule, so it scans clean."
   echo "   1) git rm --cached <path>   2) confirm it is in .gitignore   3) ROTATE the secret"
   echo "      (it is in your local history already, and history is what gets pushed)"
-  echo "   Deliberate exception? Remove the pattern from SECRET_PATHS in .githooks/pre-push"
+  echo "   Deliberate exception? Remove the pattern from tracked_secret_paths in .githooks/pre-push"
   echo "   and say why in the commit message."
   exit 1
 fi

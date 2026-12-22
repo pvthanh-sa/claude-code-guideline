@@ -62,14 +62,29 @@ keywords = ["postgres", "postgresql", "mysql", "mariadb", "redis", "amqp", "mong
 # that adds or changes it is a finding, including one deleted again later. This is the CI half of
 # the pre-push hook's path guard, which only runs on clones that installed it.
 # Same list as the hook: every name ends the match, so the committed twins — `.env.example`,
-# `vault.example`, `backend-dev.example.hcl` (the env part has no dot) — are not matched. Ansible
-# loads `vault`, `vault.yml` and `vault.yaml` alike, so all three count. A public certificate
+# `vault.example`, `tls.key.sample`, `backend-dev.example.hcl` (the env part has no dot) — are not
+# matched. Ansible loads `vault`, `vault.yml` and `vault.yaml` alike, so all three count. A public certificate
 # committed on purpose (a CA bundle for database TLS) is blocked as `.pem` by both layers: commit it
-# as `.crt` — the content is the same PEM, and neither layer flags it. Never allowlist the extension.
+# as `.crt`, and a public key as `.pub` — neither layer flags those. Never allowlist the extension.
 [[rules]]
 id = "credential-file-committed"
 description = "A file that is itself a credential was committed"
-path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
+path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
+
+# `.env.local`, `.env.production`, … are the same file under another name: Vite, Next and dotenv load
+# them all. A rule of its own because its twins (`.env.example`) differ only in the last part, and that
+# takes an allowlist — which both tools ignore on a rule that has only a `path`. Hence the `regex` that
+# matches any content (one finding per file), and the `rules.allowlists` form: gitleaks does not apply
+# a top-level allowlist with `targetRules` to a rule defined in this file.
+# A real value inside a twin is still reported, by the content rules.
+[[rules]]
+id = "env-file-committed"
+description = "A .env.<mode> file was committed"
+path = '''(^|/)\.env\.[^/]+$'''
+regex = '''(?s)\A.+'''
+  [[rules.allowlists]]
+  description = "Committed twins that document the names, not the values"
+  paths = ['''\.(example(\.[^/]+)?|sample|template|dist)$''']
 
 [[allowlists]]
 description = "Repo-wide allowlist to cut false positives"

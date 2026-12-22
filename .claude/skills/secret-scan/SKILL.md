@@ -106,7 +106,8 @@ Two checks, and they catch different things. **Run both.**
 ### 1. Tracked paths — the class a content scanner cannot see
 
 ```bash
-git ls-files | grep -nE '(^|/)(\.vault_pass|\.env|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|/)group_vars/[^/]+/vault$|(^|/)backend-[^/.]+\.hcl$|\.(pem|p12|pfx|tfstate)$|(^|/)(tfplan[^/]*|[^/]*\.tfplan[^/]*)$' \
+git ls-files | grep -vE '\.(example(\.[^/]+)?|sample|template|dist)$' \
+  | grep -nE '(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|/)(group|host)_vars/[^/]+/vault(\.ya?ml)?$|(^|/)backend-[^/.]+\.hcl$|\.(pem|key|p12|pfx|tfstate|tfstate\.backup)$|(^|/)(tfplan[^/]*|[^/]*\.tfplan[^/]*)$' \
   && echo "❌ a credential FILE is tracked — see the hook's remediation order" || echo "✅ no credential file tracked"
 ```
 
