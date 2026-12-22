@@ -78,7 +78,7 @@ gate at every step** — Claude never auto-advances and never runs `terraform ap
   scan before push, workflow audit — which tool does each job, and the date that was evaluated, is
   kept in one place: [`knowledge/templates/app-cicd/README.md` → *Tool choices*](knowledge/templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch))
   and one CD workflow matched to the platform (ECS CodeDeploy blue/green, a GitOps repo for the
-  cluster's existing Argo CD/Flux, or S3 + CloudFront) over OIDC, SHA-pinned, verified with the
+  cluster's existing Argo CD/Flux, S3 + CloudFront, or a Lambda version) over OIDC, SHA-pinned, verified with the
   tools CI runs. You wire GitHub and merge.
 - **Stage 4 — `/infra-review`**: a parallel **Workflow**, stack-aware — Terraform gets
   `security-auditor` + `infra-reviewer` + `cost-optimizer`, Ansible gets `security-auditor` +

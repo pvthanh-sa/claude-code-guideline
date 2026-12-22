@@ -61,7 +61,7 @@ jobs:
         id: env
         env:
           EVENT: ${{ github.event_name }}
-          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_ENV: ${{ github.event.inputs.environment }}
         run: |
           set -euo pipefail
           case "$EVENT:$GITHUB_REF" in
@@ -80,11 +80,11 @@ jobs:
           fi
           echo "environment=$env" >> "$GITHUB_OUTPUT"
 
-      # Who may push a tag is a repository setting (a tag ruleset), and Required reviewers on the
-      # production environment depend on the GitHub plan (private repos: Enterprise only). This check
-      # holds on every plan: production ships only a commit that is on the release branch AND passed
-      # the required workflows. Without it, any tag on any commit — an unmerged branch, a red build —
-      # goes to production.
+      # Stops a MISTAKE: a tag on an unmerged branch or on a commit whose CI is red never ships. It does
+      # not stop a person: a tag run uses the workflow file of the tagged commit, so whoever may create
+      # `v*` can tag a commit where this step is gone. What stops that is repository settings, both
+      # required before the production role exists (README → GitHub setup, steps 1 and 4): a tag ruleset
+      # on who creates `v*`, and a production environment that admits only `v*` tags.
       - name: Production — the tagged commit is merged and passed CI
         if: steps.env.outputs.environment == 'production'
         env:
@@ -100,19 +100,19 @@ jobs:
             *) echo "::error::$GITHUB_SHA is not on $RELEASE_BRANCH (compare: $status) — tag a merged commit"; exit 1 ;;
           esac
           for wf in $REQUIRED_WORKFLOWS; do
-            # The tag usually arrives seconds after the merge: wait for that commit's run to finish
-            # (up to 30 min), but never accept a missing, cancelled or failed one.
+            # The newest run of a PUSH to the release branch — not a pull request's run, not another
+            # branch's, not an older success a later run overturned. The tag usually arrives seconds
+            # after the merge: wait for that run (up to 30 min), but never accept a missing, cancelled
+            # or failed one.
             for i in $(seq 1 60); do
-              runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$GITHUB_SHA&per_page=50" \
-                       --jq '[.workflow_runs[] | {status, conclusion}]')
-              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
-                echo "$wf passed for $GITHUB_SHA"; continue 2
-              fi
-              if jq -e 'length > 0 and all(.[]; .status == "completed")' <<<"$runs" >/dev/null || \
-                 { [ "$i" -gt 10 ] && jq -e 'length == 0' <<<"$runs" >/dev/null; }; then
-                echo "::error::$wf has no successful run for $GITHUB_SHA ($(jq -c . <<<"$runs")) — production ships only commits that passed it"
-                exit 1
-              fi
+              run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs" \
+                      -f head_sha="$GITHUB_SHA" -f event=push -f branch="$RELEASE_BRANCH" -F per_page=50 \
+                      --jq '.workflow_runs | sort_by(.run_number) | last // {} | "\(.status // "none") \(.conclusion // "-")"')
+              case "$run" in
+                'completed success') echo "$wf passed for $GITHUB_SHA on $RELEASE_BRANCH"; continue 2 ;;
+                completed\ *) echo "::error::the last $wf run for $GITHUB_SHA on $RELEASE_BRANCH ended '${run#* }' — production ships only commits that passed it"; exit 1 ;;
+                none\ *) [ "$i" -le 10 ] || { echo "::error::$wf never ran for a push of $GITHUB_SHA to $RELEASE_BRANCH — is that branch in its on.push.branches, and is this the merge commit?"; exit 1; } ;;
+              esac
               sleep 30
             done
             echo "::error::$wf is still running for $GITHUB_SHA after 30 minutes"; exit 1
@@ -237,6 +237,9 @@ jobs:
       IMMUTABLE_DIR: ''            # /app-cicd: a directory ONLY the bundler writes (Next `_next/static`, Nuxt
                                    # `_nuxt`, CRA `static`) — all of it cached for a year. '' for Vite: its
                                    # `assets/` also receives public/assets/*, files with no hash in the name
+      NO_CACHE_PATHS: ''           # /app-cicd: files or directories, space-separated, that keep their name while
+                                   # their content changes, even inside IMMUTABLE_DIR. Nuxt: `_nuxt/builds` (its
+                                   # latest.json tells an open tab a new release exists)
       MANIFEST: _deploy/release-manifest.txt   # the live release's file list — what the next prune keeps
     steps:
       - name: Check the environment is configured
@@ -292,6 +295,15 @@ jobs:
             echo "$out" >&2; exit 1    # AccessDenied, wrong bucket … — never read as "nothing live"
           fi
 
+      # >>> app-cicd:pre-upload — what the platform needs computed from the built files, before any of
+      # them is live. Empty by default. Inline shell/python and the AWS CLI only: this job can mint the
+      # deploy credentials, so nothing from the repo or its dependencies runs here. List every extra AWS
+      # action it calls in docs/cicd-decisions.md — the deploy role has none of them.
+      # S3 metadata on HTML objects (a CSP hash an edge function reads, say): write
+      # "$RUNNER_TEMP/html-metadata.tsv", one `<path in the build><TAB><JSON object>` per line — e.g.
+      # index.html<TAB>{"csp-script-hashes":"'sha256-…'"} — and the upload sets it. S3 allows 2 KB per object.
+      # <<< app-cicd:pre-upload
+
       # Year-long, immutable caching is right only for a file whose NAME changes when its content
       # does. Decided per file, not per directory: Vite copies public/assets/* (no hash) into the same
       # assets/ as its bundles, and service-worker helpers (workbox-<hash>.js) sit at the root.
@@ -299,20 +311,37 @@ jobs:
       # or mixed case, comes right before the extension(s): index-BxYz12_a.js, main.3f2a1b9c.chunk.js.
       # A mistake costs a revalidation (hashed file judged plain), never a year of a stale file —
       # except a plain name that happens to match, e.g. a dated photo-20240101.png: rename it or
-      # accept that it is effectively immutable.
+      # accept that it is effectively immutable. A name that is ONLY a hash (Nuxt's B12bv8mh.js) is not
+      # guessed at — module01.js looks the same — so those bundlers need IMMUTABLE_DIR; the step warns.
+      # HTML named in html-metadata.tsv (the pre-upload block) goes up last, each with its metadata.
       - name: Upload (content-hashed files first, then the rest)
         env:
           SITE: ${{ runner.temp }}/site
           STAGE: ${{ runner.temp }}/stage
+          HTML_METADATA: ${{ runner.temp }}/html-metadata.tsv
         run: |
           set -euo pipefail
-          python3 -I - "$SITE" "$STAGE" "$IMMUTABLE_DIR" <<'PY'
-          import os, re, sys
+          python3 -I - "$SITE" "$STAGE" "$IMMUTABLE_DIR" "$NO_CACHE_PATHS" "$HTML_METADATA" <<'PY'
+          import json, os, re, sys
+          def die(msg):
+              print(msg); sys.exit(1)
           site, stage, imm_dir = sys.argv[1], sys.argv[2], sys.argv[3].strip("/")
+          stable = [p.strip("/") for p in sys.argv[4].split()]
+          meta = {}
+          if os.path.exists(sys.argv[5]):
+              for line in open(sys.argv[5], encoding="utf-8"):
+                  if line.strip():
+                      path, _, value = line.rstrip("\n").partition("\t")
+                      if not os.path.isfile(os.path.join(site, path)) or not isinstance(json.loads(value), dict):
+                          die(f"::error::html-metadata.tsv: '{path}' is not a built file, or its metadata is not a JSON object")
+                      meta[path] = value
+          for p in stable:
+              if not os.path.exists(os.path.join(site, p)):
+                  print(f"::warning::NO_CACHE_PATHS names '{p}', which this build does not have")
           token = re.compile(r"[.-]([A-Za-z0-9_]{8,})(?:\.[A-Za-z0-9]{1,8})+$")
           def hashed(rel):
               name = os.path.basename(rel)
-              if name.endswith((".html", ".htm")):
+              if name.endswith((".html", ".htm")) or any(rel == p or rel.startswith(p + "/") for p in stable):
                   return False
               if imm_dir and (rel == imm_dir or rel.startswith(imm_dir + "/")):
                   return True
@@ -321,23 +350,44 @@ jobs:
                   return False
               t = m.group(1)
               return any(c.isdigit() for c in t) or (t.lower() != t and t.upper() != t)
-          count = {"immutable": 0, "revalidate": 0}
+          count = {"immutable": 0, "revalidate": 0, "metadata": 0}
+          plain_js = all_js = 0
           for root, _, files in os.walk(site):
               for f in files:
                   src = os.path.join(root, f)
                   rel = os.path.relpath(src, site)
-                  kind = "immutable" if hashed(rel) else "revalidate"
+                  kind = "metadata" if rel in meta else "immutable" if hashed(rel) else "revalidate"
+                  if f.endswith((".js", ".mjs")):
+                      all_js += 1
+                      plain_js += kind != "immutable"
                   dst = os.path.join(stage, kind, rel)
                   os.makedirs(os.path.dirname(dst), exist_ok=True)
                   os.link(src, dst)
                   count[kind] += 1
-          print(f"{count['immutable']} content-hashed file(s) → immutable; {count['revalidate']} → no-cache")
+          print(f"{count['immutable']} content-hashed file(s) → immutable; {count['revalidate']} → no-cache; "
+                f"{count['metadata']} → no-cache with metadata")
+          if all_js > 3 and plain_js * 2 > all_js:
+              print(f"::warning::{plain_js} of {all_js} scripts have no recognisable hash and are revalidated on every "
+                    "visit — if the bundler names them by hash alone, set IMMUTABLE_DIR to the directory it writes")
           PY
           if [ -d "$STAGE/immutable" ]; then
             aws s3 sync "$STAGE/immutable" "s3://$S3_BUCKET" \
               --cache-control 'public,max-age=31536000,immutable' --no-progress
           fi
-          aws s3 sync "$STAGE/revalidate" "s3://$S3_BUCKET" --cache-control 'no-cache' --no-progress
+          if [ -d "$STAGE/revalidate" ]; then
+            aws s3 sync "$STAGE/revalidate" "s3://$S3_BUCKET" --cache-control 'no-cache' --no-progress
+          fi
+          if [ -d "$STAGE/metadata" ]; then
+            while IFS=$'\t' read -r path value || [ -n "$path" ]; do
+              [ -n "$path" ] || continue
+              aws s3 cp "$STAGE/metadata/$path" "s3://$S3_BUCKET/$path" \
+                --cache-control 'no-cache' --metadata "$value" --no-progress
+            done < "$HTML_METADATA"
+          fi
+
+      # >>> app-cicd:post-upload — platform steps that must follow the files and precede the invalidation
+      # (a route list in a key-value store, say). Same limits as app-cicd:pre-upload. Empty by default.
+      # <<< app-cicd:post-upload
 
       - name: Invalidate CloudFront and wait
         id: invalidate
@@ -351,30 +401,50 @@ jobs:
 
       # The live page, then every same-origin script and stylesheet it loads, through CloudFront.
       # A 200 is not enough: an SPA fallback answers a missing file with index.html and 200, so a
-      # script that comes back as text/html fails too. Off only for a site the runner cannot reach
-      # (IP allow-list, auth): set the variable SMOKE_TEST=false — and say why in cicd-decisions.md.
+      # script that comes back as text/html fails too.
+      # A site behind a gate: set the variable SMOKE_EXPECT_STATUS to what a visitor WITHOUT credentials
+      # gets (401, 403) — a deploy that opened the gate then fails — and, for Basic auth, the Environment
+      # secret SMOKE_BASIC_AUTH (user:password) to check the page behind it as well.
+      # SMOKE_TEST=false only for a site the runner cannot reach at all — and say why in cicd-decisions.md.
       - name: Smoke test the live site
         if: vars.SMOKE_TEST != 'false'
         env:
           SITE_URL: ${{ vars.SITE_URL }}
+          EXPECT_STATUS: ${{ vars.SMOKE_EXPECT_STATUS || '200' }}
+          BASIC_AUTH: ${{ secrets.SMOKE_BASIC_AUTH }}
         run: |
           set -euo pipefail
           url="${SITE_URL:-}"
           [ -n "$url" ] || url="https://$(aws cloudfront get-distribution --id "$CLOUDFRONT_DISTRIBUTION_ID" \
                                           --query Distribution.DomainName --output text)"
           python3 -I - "$url" <<'PY'
-          import html.parser, sys, urllib.error, urllib.parse, urllib.request
+          import base64, html.parser, os, sys, urllib.error, urllib.parse, urllib.request
+          def die(msg):
+              print(msg); sys.exit(1)
           base = sys.argv[1].rstrip("/") + "/"
-          def get(url):
+          expect, auth = int(os.environ["EXPECT_STATUS"]), os.environ.get("BASIC_AUTH", "")
+          if auth and not base.startswith("https://"):
+              die("::error::SMOKE_BASIC_AUTH is set but the site URL is not https — not sending a password in clear")
+          def get(url, credentials=False):
               req = urllib.request.Request(url, headers={"User-Agent": "app-cd-smoke-test", "Cache-Control": "no-cache"})
+              if credentials:   # "unredirected": a redirect to another host never receives it
+                  req.add_unredirected_header("Authorization", "Basic " + base64.b64encode(auth.encode()).decode())
               try:
                   with urllib.request.urlopen(req, timeout=20) as r:
                       return r.status, r.headers.get("content-type", ""), r.read()
               except urllib.error.HTTPError as e:
                   return e.code, e.headers.get("content-type", ""), b""
           status, ctype, body = get(base)
+          if status != expect:
+              die(f"::error::{base} answered {status} without credentials, expected {expect}")
+          if expect != 200:
+              print(f"{base}: {status} without credentials, as expected")
+              if not auth:
+                  print("::warning::only the gate was checked, not the page behind it — set the secret SMOKE_BASIC_AUTH if it is Basic auth")
+                  sys.exit(0)
+              status, ctype, body = get(base, True)
           if status != 200 or "html" not in ctype:
-              print(f"::error::{base} answered {status} {ctype}"); sys.exit(1)
+              die(f"::error::{base} answered {status} {ctype}")
           class Refs(html.parser.HTMLParser):
               found = set()
               def handle_starttag(self, tag, attrs):
@@ -389,7 +459,7 @@ jobs:
           refs = sorted(r for r in p.found if urllib.parse.urlsplit(urllib.parse.urljoin(base, r)).netloc == origin)
           bad = []
           for r in refs:
-              st, ct, _ = get(urllib.parse.urljoin(base, r))
+              st, ct, _ = get(urllib.parse.urljoin(base, r), expect != 200)
               if st != 200 or "text/html" in ct:
                   bad.append(f"{r} → {st} {ct}")
           print(f"{base}: 200, {len(refs)} same-origin script/style file(s) checked")

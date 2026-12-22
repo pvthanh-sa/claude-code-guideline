@@ -1,0 +1,93 @@
+# `/app-cicd` first trial — 35 findings, verified and fixed — 2026-12-22
+
+The first run of `/app-cicd` on a real project: a Nuxt static client and a Node.js Lambda backend, both
+without a GitHub remote. The trial reported 35 findings (F1–F35). Each one was reproduced before
+anything was changed; the ones that hold are fixed in the kit, and one does not hold.
+
+**Result: 34 hold and are fixed · 1 does not hold (F29) · 2 of the report's own statements corrected
+(F15, F16) · 4 more defects found while re-checking (N1–N4).**
+
+What this proves and what it does not: every script and workflow step below was run on this machine —
+against fixtures, clones of the trial's repos, a fake S3 endpoint, a stub `gh`, and the real AWS CLI's
+own argument validation. **No workflow has run on GitHub Actions and nothing was deployed to AWS.** The
+first pull request and the first deploy to a non-production environment are still the real test.
+
+## The two that mattered most
+
+| | What was wrong | Now |
+|---|---|---|
+| **F4** | zizmor skips a workflow it cannot parse, prints "No findings", exits 0. `verify.sh` and App CI both reported PASS on a file nobody had audited. Reproduced with one good and one broken workflow | `--strict-collection` in `verify.sh`, `strict-collection: true` in `app-ci.yml`: the same pair now exits 1 |
+| **F16** | Repos created, renamed or transferred after 2026-07-15 issue `repo:<org>@<org-id>/<repo>@<repo-id>:…`. A role trusting the classic form cannot be assumed by them | Every document says to **read** the prefix (`…/actions/oidc/customization/sub`), never derive it; the spec has a column for it; the library's OIDC module accepts both forms |
+
+## Every finding
+
+| # | Holds | Change |
+|---|---|---|
+| F1 | yes | `NO_CACHE_PATHS` in `app-cd-static.yml`: a file inside the immutable directory that keeps its name (`_nuxt/builds/latest.json`) is no longer cached for a year |
+| F2 | yes | A warning when most scripts have no recognisable hash. The pattern was not widened: a hash-only name and `module01.js` look the same, and guessing wrong caches a mutable file for a year |
+| F3 | yes | `--repo ""` (outside a work tree) exits 2 "could not run", not 1 "the workflow is wrong" |
+| F4 | yes | above |
+| F5 | yes | The Grype baseline reads the devDependencies switch from `app-ci.yml`, so it counts what CI counts |
+| F6 | yes | Betterleaks over the whole history is part of the baseline |
+| F7 | yes | `hint_lambda` in `preflight.sh`; Lambda is decided before "no Dockerfile → static" |
+| F8 | yes | New target `lambda` and `app-cd-lambda.yml` (below); `--ci-only` works without a Dockerfile |
+| F9 | yes | `app-cicd:pre-upload` / `post-upload` blocks and per-file metadata |
+| F10 | yes | `SMOKE_EXPECT_STATUS` + `SMOKE_BASIC_AUTH`: a gated site is tested through its gate. 8 cases, including "the gate is open by accident" |
+| F11 | yes | Production-only path documented; all templates fitted that way pass actionlint and zizmor |
+| F12 | yes | Nuxt row (`nuxt generate`), and where a build variable set in a script or config goes |
+| F13 | yes | Lockfiles from `git ls-files`; `dependabot.yml` uses `directories:` |
+| F14 | yes | `--local`: no workflows, the same scanners become the gate, plus a pre-commit hook |
+| F15 | yes | Free + private fallback documented. **Corrected:** the report suggests trusting `ref:refs/tags/v*`; the module refuses wildcards on purpose, so that is not offered |
+| F16 | yes | above. **Corrected:** the report says the module does not block the new form; its precondition did reject it |
+| F17 | yes | The outputs table says "or its equivalent" for projects that do not use the house modules |
+| F18 | yes | Warning: IAM for CloudFront KeyValueStore is per store, not per key — routes and a gate's secret must not share a store the pipeline can write |
+| F19 | yes | *Finding the runtime version* in `build-snippets.md` |
+| F20 | yes | `app-cicd:container` markers |
+| F21 | yes | What to write when the GitHub plan cannot be read |
+| F22 | yes | *Delegated runs* section |
+| F23 | yes | *Tests that need a service*: wait for an answer, not for an open port |
+| F24 | yes | The baseline reads HEAD **plus** the uncommitted files — what the pull request will contain |
+| F25, F26 | yes | Currency evidence reused per target per day; one combined incident search |
+| F27 | yes | hadolint SKIP says "no Dockerfile" |
+| F28 | yes | The Lambda build checks native modules against the function's architecture |
+| **F29** | **no** | AWS CLI v2 (2.32.7) sends `text/javascript` for `.mjs`, measured against a fake S3 endpoint. No change |
+| F30 | yes | A unique image tag per run, removed on exit |
+| F31 | yes | The offline note names a token with no permission at all |
+| F32 | yes | *Project gates* and *Steps added to the templates* in the decisions record |
+| F33 | yes | The production check runs from the tagged commit, so it stops mistakes, not a person who edits it. Two settings stop that — who may create `v*`, and an environment admitting only `v*` — and they are now required **before** the production role is applied |
+| F34 | yes | Only the newest **push** run on the release branch counts, not a pull request's run. 8 cases with a stub `gh`; the query checked against the real API |
+| F35 | yes | `*.key` and committed `.env.<env>` files are caught; `.example`/`.sample`/`.template`/`.dist` twins are not. Betterleaks, gitleaks 8.25.0 and 8.30.1, the hook and the skill's one-liner agree on 11 paths |
+
+## New: the Lambda target
+
+`setup` (identical in all four CD templates) → `build` with no credentials (one zip; size, architecture
+and secret checks) → `deploy` running only the AWS CLI: code uploaded by hash → version published →
+**that version invoked** → alias moved. With an alias a failing version never gets traffic, and rollback
+is moving the alias back. Without one the callers run `$LATEST`: new code is live at upload.
+Simulated: 6 packaging and 11 deploy cases.
+
+## Found while re-checking
+
+| # | Severity | What | Change |
+|---|---|---|---|
+| **N1** | high | `tool-currency.py` read only GitHub's advisory **database** for an action. A maintainer's advisory reaches it days or weeks later: `GHSA-r4rr-x8p7-qv2x` (codeql-action) and `GHSA-3p87-cmgv-85j2` (claude-code-action), both HIGH, returned 404 there while the script said "none affect this version" | Reads the repo's own advisories as well |
+| **N2** | medium | Its range parser read `>= v0.69.0 && < v0.70.0` as `>= v0.69.0`, a false alarm on every newer Syft; it also ignored `and` / `or` | Rewritten; a range it cannot read is reported for a person to read. 19 cases + every advisory of 12 repos |
+| **N3** | high | `claude-code-action` v1.0.258 in the PR-review kit is affected by `GHSA-3p87-cmgv-85j2` (untrusted PR content can run commands or reach credentials) | v1.0.298. That release changes tag mode's default permission mode to `auto`; the automatic review sets `acceptEdits` explicitly, as before. The kit's arguments were run through the action's own parser |
+| **N4** | low | `codeql-action` v4.39.4 in App CI and `iac-scan.yml` is in the range of `GHSA-r4rr-x8p7-qv2x`. The kit uses only `upload-sarif`; the leak is in `init` with registry credentials, so nothing was exposed | v4.39.7 |
+
+`sbom-action` in the ECS and GitOps templates also let the action choose its Syft version; it is pinned now.
+
+## Checks on the final state
+
+actionlint 1.7.12 and zizmor 1.33.1 (strict) clean on every app, IaC and secret-scan workflow ·
+shellcheck clean on the skill's scripts · `verify.sh` end to end: Lambda fixture PASS, static fixture
+PASS, broken workflow FAIL (1), empty `--repo` 2 · `tool-currency.py --fail-on-risk` on every kit path:
+no pin at risk · OIDC module: 12 of 12 `terraform test` cases (one of them failed before the fix).
+
+## Left as it is, on purpose
+
+- **"Newer" pins are not bumped.** `tool-currency.py` lists them; none is at risk, and `/app-cicd` weighs
+  them when it installs. Betterleaks 2.0 and Grype 0.124 are less than a week old.
+- **Example credentials in `.claude/skills/**` references** (19) are flagged by Betterleaks in a project
+  that *copies* the skills instead of linking them. They are examples; that project lists them in its
+  `.gitleaksignore`.

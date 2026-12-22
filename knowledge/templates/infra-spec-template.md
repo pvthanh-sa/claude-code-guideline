@@ -84,21 +84,27 @@
 
 ## 8.2 Application delivery (Stage 3c — omit if no app repo deploys onto this stack)
 > Each application repo that ships onto this infrastructure needs a deploy identity the infra repo
-> creates: one OIDC role **per environment**, trusting exactly `repo:<org>/<repo>:environment:<env>`,
+> creates: one OIDC role **per environment**, trusting exactly `<sub prefix>:environment:<env>`,
 > with the least-privilege policy for its target (never a wildcard claim, never `Resource: "*"`).
+> The prefix is a fact of the repo, not a pattern: `repo:<org>/<repo>`, or with numeric IDs
+> (`repo:<org>@<org-id>/<repo>@<repo-id>`) for a repo created, renamed or transferred after 2026-07-15.
+> Read it: `gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`.
+> A repo that does not exist yet has no ID yet — create it (empty) before the first apply.
 > Captured here, `/iac-implement` creates them in the first apply — instead of a second plan/apply
 > after `/app-cicd` once the app repo asks for them.
 
-| App repo (`org/repo`) | Kind | Target | Branch → environment | Runtime secrets |
-|-----------------------|------|--------|----------------------|-----------------|
-| <org/api> | server | ecs (CodeDeploy b/g) | develop → develop · staging → staging · tag v* → production | app secret (`create_app_secret`) |
-| <org/web> | static client | static (S3 + CloudFront) | develop → develop · tag v* → production | — (public build config only) |
+| App repo (`org/repo`) | OIDC `sub` prefix | Kind | Target | Branch → environment | Runtime secrets |
+|-----------------------|-------------------|------|--------|----------------------|-----------------|
+| <org/api> | <repo:org/api> | server | ecs (CodeDeploy b/g) | develop → develop · staging → staging · tag v* → production | app secret (`create_app_secret`) |
+| <org/web> | <repo:org@123456/web@456789> | static client | static (S3 + CloudFront) | develop → develop · tag v* → production | — (public build config only) |
+| <org/fn> | <repo:org/fn> | function | lambda (zip, alias `live`) | tag v* → production | read by the function at run time (Secrets Manager / SSM) |
 
 - **GitHub plan of the app repos:** <Free | Pro | Team | Enterprise Cloud> — *it decides what can
   gate production on a **private** repo: Free has no environments at all (the kit's per-environment
   OIDC trust cannot work); Pro/Team have environments, deployment-branch policies and tag rulesets
   but **no Required reviewers**; Enterprise Cloud has all three. Without reviewers, production is
-  gated by the tag ruleset (who may create `v*`) plus the pipeline's merged-and-green check.*
+  gated by the tag ruleset (who may create `v*`) and an environment that admits only those tags —
+  both set **before** the production role is applied — plus the pipeline's merged-and-green check.*
 
 ## 9. Decisions needing the human (open at G1)
 > Two kinds of item — never leave a blank question for the reader to invent, and never fabricate facts:

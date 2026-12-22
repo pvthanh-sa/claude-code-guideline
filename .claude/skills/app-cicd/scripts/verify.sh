@@ -3,11 +3,20 @@
 #
 # Runs, against the repo's .github/ and Dockerfile, the same checks App CI runs on every PR:
 #   actionlint                      workflow syntax, expressions, shellcheck of every run: block
-#   zizmor --min-severity medium    workflow security (injection, unpinned uses, leaked credentials)
+#   zizmor --min-severity medium    workflow security (injection, unpinned uses, leaked credentials);
+#                                   --strict-collection: a file it cannot parse FAILS, never "no findings"
 #   hadolint (threshold: error)     the Dockerfile App CI lints (its `dockerfile:`), else ./Dockerfile
-# With --baseline it also runs the three scanners ONCE over the current code and prints what they
-# find, so the first CI run is not a surprise. Baseline results are information, never a FAIL:
-#   semgrep p/default (full scan)   grype over the lockfiles   docker build + trivy image
+# With --baseline it also runs CI's scanners ONCE over the current code and prints what they find, so
+# the first CI run is not a surprise. Baseline results are information, never a FAIL:
+#   betterleaks over the history    semgrep p/default (full scan)    syft SBOM → grype
+#   docker build + trivy image (only with a Dockerfile)
+# The baseline reads a throwaway clone of HEAD with the working tree's uncommitted files committed on
+# top (ignored files excluded) — what the pull request will contain, not what is on disk.
+# --local is for a repo with no GitHub (/app-cicd --local): no workflow gates, and the same scanners
+# become the gate — a blocking finding FAILS. Set SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true for a
+# static client (there is no app-ci.yml to read it from).
+# The vulnerability databases (about 6 GB) stay in ~/.cache/app-cicd-verify: the first run downloads
+# them, later ones take seconds. Safe to delete at any time.
 #
 # A gate never skips because a tool is missing, and it runs the VERSION CI runs: the installed binary
 # when it RUNS (`--version`, not `command -v` — a pyenv shim answers yes for the wrong interpreter)
@@ -16,15 +25,17 @@
 #
 # Exit: 0 every gate passed · 1 a gate found problems · 2 a gate could not run (cause printed)
 #
-# Usage: verify.sh [--repo <dir>] [--baseline]
+# Usage: verify.sh [--repo <dir>] [--baseline | --local]
 set -uo pipefail
 
-repo="."; baseline=0
+repo="."; baseline=0; localrun=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) repo="${2:?--repo needs a directory}"; shift 2 ;;
+    --repo) [ -n "${2:-}" ] || { echo "FAIL: --repo needs a directory (empty: not inside a git work tree?)"; exit 2; }
+            repo="$2"; shift 2 ;;
     --baseline) baseline=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --local) baseline=1; localrun=1; shift ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -36,11 +47,12 @@ IMG_ACTIONLINT="rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3
 IMG_ZIZMOR="ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516"
 IMG_HADOLINT="hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d"
 IMG_SEMGREP="semgrep/semgrep:1.186.0@sha256:6e1b04340e60e910fbb4ddbf3c857ab0918f064417ad5ac530014ccb3cf8c8f1"
+IMG_BETTERLEAKS="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"   # secret-scan.yml
+IMG_SYFT="anchore/syft:v1.54.0@sha256:0356562f495d432056237fbea5cbc2d4839c9c75cd500784a66de2e7cc95ca7c"
 IMG_GRYPE="anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
 IMG_TRIVY="ghcr.io/aquasecurity/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
 
 have_docker=0; docker version >/dev/null 2>&1 && have_docker=1
-runs() { "$@" >/dev/null 2>&1; }   # presence = the tool actually runs
 pinned() { local v="${1#*:}"; v="${v%%@*}"; printf '%s' "${v#v}"; }   # image ref → bare version
 
 # pick <tool> <image> — how a gate runs <tool>: "local" when the installed binary is the version CI
@@ -75,6 +87,16 @@ report() {  # report <gate> <rc> — rc 0 pass; 99/125-127 could-not-run; anythi
   esac
 }
 
+# tally <scanner> <rc> — a baseline line: 0 clean, 1 something blocks, 2 the scanner did not run.
+# Information with --baseline; the verdict itself with --local.
+tally() {
+  [ "$localrun" = 1 ] || return 0
+  case "$2" in 0) report "$1" 0 ;; 1) report "$1" 1 ;; *) report "$1" 127 ;; esac
+}
+
+if [ "$localrun" = 1 ]; then
+  echo "SKIP  actionlint, zizmor — --local: this repo has no GitHub workflows"
+else
 # --- gate 1: actionlint --------------------------------------------------------------------------
 wfs=$(ls .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null)
 if [ -z "$wfs" ]; then
@@ -92,7 +114,7 @@ fi
 
 # --- gate 2: zizmor (same threshold as CI; offline unless a token is available) -------------------
 echo "== zizmor"
-zargs=(--min-severity medium)
+zargs=(--min-severity medium --strict-collection)
 [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && zargs+=(--offline)
 case $(pick zizmor "$IMG_ZIZMOR") in
   local)  zizmor "${zargs[@]}" .; rc=$? ;;
@@ -103,7 +125,8 @@ esac
 report zizmor $rc
 case " ${zargs[*]} " in
   *" --offline "*) echo "note  zizmor ran OFFLINE; CI also runs its online audits (impostor commits, ref/version"
-                   echo "      mismatch). Set GH_TOKEN to a read-only token to run those here too." ;;
+                   echo "      mismatch). To run those here too, set GH_TOKEN to a fine-grained token with NO"
+                   echo "      repository or account permission (public read-only) — never one that can write." ;;
 esac
 
 # --- gate 2b: CI can install the zizmor verified above ---------------------------------------------
@@ -155,6 +178,7 @@ else
   done <<<"$pairs"
   report "zizmor-action pairing" $rc
 fi
+fi   # --local
 
 # --- gate 3: hadolint ------------------------------------------------------------------------------
 # The Dockerfile CI lints is the one named in app-ci.yml's hadolint step — not necessarily ./Dockerfile.
@@ -186,21 +210,64 @@ if [ -n "$dockerfile" ]; then
     report hadolint $rc
   fi
 else
-  echo "SKIP  hadolint — no container: App CI has no hadolint step and there is no ./Dockerfile (static client)"
+  echo "SKIP  hadolint — no Dockerfile: App CI has no hadolint step and there is no ./Dockerfile"
 fi
 
 # --- baseline (information only) -------------------------------------------------------------------
 if [ $baseline = 1 ]; then
   echo
-  echo "== baseline — what the first CI run will report (not a gate)"
+  if [ "$localrun" = 1 ]; then echo "== scanners"; else echo "== baseline — what the first CI run will report (not a gate)"; fi
   if [ $have_docker = 0 ]; then
-    echo "baseline: Docker is not running — cannot produce it here; the first CI run will."
+    if [ "$localrun" = 1 ]; then report scanners 99
+    else echo "baseline: Docker is not running — cannot produce it here; the first CI run will."; fi
   else
-    out=$(mktemp -d)
-    # Semgrep needs a writable checkout copy for its cache; scan a throwaway clone of HEAD so
-    # uncommitted local files are not part of the answer.
+    out=$(mktemp -d); img="app-cicd-baseline:$$"
+    # Removes only what this run created: its own temp dir and its own image tag.
+    trap 'rm -rf "$out"; docker image rm -f "$img" >/dev/null 2>&1' EXIT
+    # What the pull request will contain: HEAD's history, plus the uncommitted files (the workflows and
+    # .grype.yaml this skill just wrote, say) as one commit that exists only in the clone.
     git clone -q --no-hardlinks "$root" "$out/src" 2>/dev/null
+    git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        mkdir -p "$out/src/$(dirname "$f")" && cp -pPR "$f" "$out/src/$f"
+      else
+        rm -f "$out/src/$f"     # deleted in the working tree
+      fi
+    done
+    extra=$(git -C "$out/src" status --porcelain -uall | wc -l | tr -d ' ')
+    if [ "$extra" != 0 ]; then
+      git -C "$out/src" add -A
+      git -C "$out/src" -c user.name=baseline -c user.email=baseline@localhost -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null commit -qm baseline
+      echo "scanning HEAD + $extra uncommitted file(s)"
+    fi
     chmod -R a+rwX "$out"
+
+    # Same arguments as secret-scan.yml. Rule, place and fingerprint only — never the value.
+    blargs=(); [ -f "$out/src/.gitleaks.toml" ] && blargs=(--config /work/src/.gitleaks.toml)
+    docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/work" -w /work/src "$IMG_BETTERLEAKS" \
+      git . --redact --no-banner "${blargs[@]}" --log-opts='--full-history HEAD' \
+      --report-format json --report-path /work/betterleaks.json >/dev/null 2>"$out/betterleaks.err"
+    python3 -I - "$out/betterleaks.json" "$(git -C "$out/src" log -1 --format='%s %H' 2>/dev/null)" <<'PY'
+import json, sys
+try:
+    r = json.load(open(sys.argv[1])) or []
+except Exception as e:
+    print(f"secrets : could not run ({e})"); raise SystemExit(2)
+subject, _, tip = sys.argv[2].rpartition(" ")
+print(f"secrets : {len(r)} finding(s) in the history — {len(r)} would block (betterleaks)")
+for x in r[:20]:
+    new = subject == "baseline" and x.get("Commit") == tip
+    print(f"          {x['RuleID']}  {x['File']}:{x['StartLine']}  "
+          + ("(not committed yet)" if new else x["Fingerprint"]))
+if len(r) > 20:
+    print(f"          … and {len(r) - 20} more")
+if r:
+    print("          real → rotate it, then clean the history; false positive → its fingerprint in .gitleaksignore")
+raise SystemExit(1 if r else 0)
+PY
+    tally secrets $?
+
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out/src:/src" -w /src "$IMG_SEMGREP" \
       semgrep scan --config p/default --metrics=off --json --quiet -o /src/.semgrep.json >/dev/null 2>&1
     python3 -I - "$out/src/.semgrep.json" <<'PY'
@@ -208,61 +275,80 @@ import json, sys, collections
 try:
     r = json.load(open(sys.argv[1]))["results"]
 except Exception as e:
-    print(f"semgrep : could not run ({e})"); raise SystemExit
+    print(f"semgrep : could not run ({e})"); raise SystemExit(2)
 c = collections.Counter(x["extra"].get("severity", "?").upper() for x in r)
 blocking = sum(v for k, v in c.items() if k in ("ERROR", "HIGH", "CRITICAL"))
 print(f"semgrep : {len(r)} finding(s) {dict(c)} — {blocking} would block a push-to-branch scan "
       "(PRs only block on NEW ones)")
+raise SystemExit(1 if blocking else 0)
 PY
-    # The grype image has no writable /tmp for a non-root user: give it a cache dir of its own.
-    mkdir -p "$out/grype-cache" && chmod 777 "$out/grype-cache"
+    tally semgrep $?
+    rm -f "$out/src/.semgrep.json"
+
+    # Syft → SBOM → Grype as App CI does it, with App CI's devDependencies switch: Grype's own
+    # directory scan ignores that switch and drops every dev-only package of a static client.
+    devdeps=$(sed -nE "s/^[[:space:]]*SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES:[[:space:]]*['\"]?(true|false).*/\1/p" \
+                .github/workflows/app-ci.yml 2>/dev/null | head -1)
+    devdeps="${devdeps:-${SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES:-false}}"
+    # Kept between runs; both tools refresh a stale database themselves. Not their default cache: one
+    # left root-owned by an older `sudo`/container run fails the scan. The grype image has no writable
+    # /tmp for a non-root user, so its temp files go here too.
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}/app-cicd-verify"; mkdir -p "$cache"
+    docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e SYFT_CHECK_FOR_APP_UPDATE=false \
+      -e SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES="$devdeps" -v "$out/src:/src:ro" "$IMG_SYFT" \
+      dir:/src -o syft-json -q > "$out/sbom.json" 2>"$out/syft.err"
     gargs=(); [ -f "$out/src/.grype.yaml" ] && gargs=(--config /src/.grype.yaml)   # CI's accepted risks
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache -e TMPDIR=/cache -e GRYPE_DB_CACHE_DIR=/cache/db \
-      -v "$out/grype-cache:/cache" -v "$out/src:/src:ro" "$IMG_GRYPE" \
-      dir:/src "${gargs[@]}" --only-fixed --fail-on high -o json -q > "$out/grype.json" 2>"$out/grype.err"
-    python3 -I - "$out/grype.json" <<'PY'
+      -v "$cache:/cache" -v "$out/src:/src:ro" -v "$out/sbom.json:/sbom.json:ro" "$IMG_GRYPE" \
+      sbom:/sbom.json "${gargs[@]}" --only-fixed --fail-on high -o json -q > "$out/grype.json" 2>"$out/grype.err"
+    python3 -I - "$out/grype.json" "$out/sbom.json" "$devdeps" <<'PY'
 import json, sys, collections
 try:
     m = json.load(open(sys.argv[1]))["matches"]
+    n = len(json.load(open(sys.argv[2]))["artifacts"])
 except Exception as e:
-    print(f"grype   : could not run ({e}) — see the first CI run"); raise SystemExit
+    print(f"grype   : could not run ({e})"); raise SystemExit(2)
 c = collections.Counter(x["vulnerability"]["severity"] for x in m)
 block = c.get("High", 0) + c.get("Critical", 0)
-print(f"grype   : {len(m)} fixable finding(s) {dict(c)} — {block} would block")
+print(f"grype   : {len(m)} fixable finding(s) {dict(c)} in {n} package(s), devDependencies "
+      f"{'included' if sys.argv[3] == 'true' else 'excluded'} — {block} would block")
+raise SystemExit(1 if block else 0)
 PY
+    tally grype $?
     if [ -n "$dockerfile" ] && [ -f "$root/$dockerfile" ]; then
-      if docker build -q -f "$out/src/$dockerfile" -t app-cicd-baseline:local "$out/src" >/dev/null 2>"$out/build.err"; then
+      if docker build -q -f "$out/src/$dockerfile" -t "$img" "$out/src" >/dev/null 2>"$out/build.err"; then
         # The pinned Trivy image scans a saved copy of the image — never the Docker socket, which
         # would hand the container the host's daemon.
-        docker save -o "$out/image.tar" app-cicd-baseline:local && chmod a+r "$out/image.tar"
+        docker save -o "$out/image.tar" "$img" && chmod a+r "$out/image.tar"
         trivy_rc=0
         if [ "$(pick trivy "$IMG_TRIVY")" = local ]; then
-          trivy image -q --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
-            --format json -o "$out/trivy.json" --input "$out/image.tar" >/dev/null 2>&1 || trivy_rc=$?
+          TRIVY_CACHE_DIR="$cache/trivy" trivy image -q --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
+            --format json -o "$out/trivy.json" --input "$out/image.tar" >/dev/null 2>"$out/trivy.err" || trivy_rc=$?
         else
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache -e TRIVY_CACHE_DIR=/cache/trivy \
-            -v "$out/grype-cache:/cache" -v "$out:/work" "$IMG_TRIVY" \
+            -v "$cache:/cache" -v "$out:/work" "$IMG_TRIVY" \
             image -q --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed \
-            --format json -o /work/trivy.json --input /work/image.tar >/dev/null 2>&1 || trivy_rc=$?
+            --format json -o /work/trivy.json --input /work/image.tar >/dev/null 2>"$out/trivy.err" || trivy_rc=$?
         fi
-        [ "$trivy_rc" = 0 ] || echo "trivy   : exited $trivy_rc"
+        [ "$trivy_rc" = 0 ] || echo "trivy   : exited $trivy_rc — $(tail -1 "$out/trivy.err" | cut -c1-300)"
         python3 -I - "$out/trivy.json" <<'PY'
 import json, sys
 try:
     res = json.load(open(sys.argv[1])).get("Results", [])
 except Exception as e:
-    print(f"trivy   : could not run ({e})"); raise SystemExit
+    print(f"trivy   : could not run ({e})"); raise SystemExit(2)
 v = sum(len(r.get("Vulnerabilities") or []) for r in res)
 s = sum(len(r.get("Secrets") or []) for r in res)
 print(f"trivy   : {v} fixable HIGH/CRITICAL vulnerabilit(ies), {s} secret(s) in layers — {v + s} would block")
+raise SystemExit(1 if v + s else 0)
 PY
-        docker image rm -f app-cicd-baseline:local >/dev/null 2>&1
+        tally trivy $?
       else
         echo "build   : docker build FAILED — CI's container job will fail the same way:"
         tail -5 "$out/build.err"
+        tally build 1
       fi
     fi
-    rm -rf "$out"
   fi
 fi
 

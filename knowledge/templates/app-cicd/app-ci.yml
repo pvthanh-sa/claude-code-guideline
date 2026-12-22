@@ -10,8 +10,8 @@
 #   sast            Semgrep CE, ruleset p/default                ERROR-severity findings (on a PR: only NEW ones)
 #   dependencies    Syft SBOM of the source tree → Grype         HIGH/CRITICAL that have a fix
 #   container       hadolint → docker build → Trivy image        Dockerfile errors; HIGH/CRITICAL with a fix;
-#                   (server repos only — removed for a static     any secret baked into a layer
-#                   client by /app-cicd)
+#                   (only when the repo ships an image —          any secret baked into a layer
+#                   /app-cicd removes it otherwise)
 #   workflow-lint   actionlint + zizmor over .github/            any finding at medium or above
 #   sonarqube       SonarQube quality gate                       the gate — runs ONLY when vars.SONAR_HOST_URL
 #                                                                is set, because SonarQube needs a server
@@ -110,7 +110,7 @@ jobs:
           PY
       - name: Upload SARIF
         if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: semgrep.sarif
           category: semgrep
@@ -140,6 +140,7 @@ jobs:
           output-file: ${{ runner.temp }}/sbom-source.syft.json
           artifact-name: sbom-source.syft.json
           upload-release-assets: false
+          syft-version: v1.54.0        # the scanner binary, pinned like the action; verify.sh runs the same
       - name: Scan the SBOM (Grype)
         uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
         with:
@@ -150,6 +151,7 @@ jobs:
           fail-build: true
           output-format: sarif
           output-file: ${{ runner.temp }}/grype.sarif
+          grype-version: v0.122.1      # same version as verify.sh's baseline, so both report the same
       - name: Summary
         if: always()
         env:
@@ -168,11 +170,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload SARIF
         if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ runner.temp }}/grype.sarif
           category: grype-dependencies
 
+  # >>> app-cicd:container — kept only when the repo ships a container image; /app-cicd deletes this
+  # block, markers included, for a static client or a zip-packaged Lambda.
   container:
     name: container (hadolint, build, trivy)
     runs-on: ubuntu-latest
@@ -259,10 +263,11 @@ jobs:
           skip-setup-trivy: true
       - name: Upload SARIF
         if: always() && (!github.event.repository.private || vars.CODE_SCANNING == 'true')
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-image.sarif
           category: trivy-image
+  # <<< app-cicd:container
 
   workflow-lint:
     name: workflow-lint (actionlint + zizmor)
@@ -288,6 +293,7 @@ jobs:
         with:
           version: 1.33.1
           min-severity: medium
+          strict-collection: true      # a file zizmor cannot parse fails; by default it is skipped with a warning
           advanced-security: false     # print and fail here; a Security-tab upload would not fail the job
           annotations: true
 

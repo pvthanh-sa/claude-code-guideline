@@ -860,8 +860,9 @@ CI/CD.
 
 > **Runs in the app repo, not the infra repo** — one session per repo (`cd <server-repo> && claude`).
 > It needs the infra applied first, because the deploy targets (ECR repository, OIDC role, ECS
-> service / EKS and its GitOps controller if it has one / S3 + CloudFront) must exist. App CI alone (no
-> deploy) can be installed earlier with `/app-cicd --ci-only`.
+> service / EKS and its GitOps controller if it has one / S3 + CloudFront / Lambda function) must exist.
+> App CI alone (no deploy) can be installed earlier with `/app-cicd --ci-only`; a repo that will never
+> have a GitHub remote uses `/app-cicd --local` (scans and hooks on your machine, no workflow).
 
 ### 3c.0 How Stage 3c fits — the walk-through
 
@@ -901,7 +902,8 @@ for G4–G6 of the infra repo, and the two sides then proceed independently. Bef
 Step by step, for each app repo:
 
 1. `cd ~/Documents/Devops/api && claude`, then `/app-cicd --infra ~/Documents/Devops/shop-infra/environments/dev`.
-2. Claude detects the repo (Dockerfile → server → ECS; no Dockerfile + `npm run build` → static),
+2. Claude detects the repo (Lambda handler or packaging → function; Dockerfile → server → ECS; no
+   Dockerfile, no server framework + a static build → static client),
    evaluates the tools, writes the workflows, `deploy/` files and `docs/cicd-decisions.md`, runs
    `verify.sh`, prints the GitHub commands — and stops at **G3c**.
 3. **You** run the printed commands (3c.4): environments, variables from `app_deploy_contract`,
@@ -917,8 +919,9 @@ Step by step, for each app repo:
 ```bash
 cd ~/Documents/Devops/<server-repo> && claude
 /app-cicd --infra ~/Documents/Devops/<project>/environments/dev-care-hub
-#   --target ecs|gitops|static   only to override the detection
+#   --target ecs|gitops|static|lambda   only to override the detection
 #   --ci-only                     App CI only — the infra is not applied yet
+#   --local                       no GitHub remote, by decision — local scans and a pre-commit hook
 ```
 
 `--infra` points at the Terraform environment the app deploys to; the skill reads its output
@@ -931,10 +934,10 @@ commands it prepares use the real output names.
    branches? existing workflows?), and Claude reads the build scripts and existing CI.
 2. **Decide** — repo kind (server / static client), target **by platform** (**ecs** for a container on
    ECS — the module library's `ecs` service uses CodeDeploy blue/green; **gitops** only for a cluster
-   that already runs Argo CD **or** Flux; **static** for an SPA; anything else — Kubernetes with no
-   controller, Lambda, on-prem — is proposed with its trade-off and decided by you), branch →
-   environment map, the repo's own build/test commands. Each with its reason; it asks only for what
-   the repo cannot say.
+   that already runs Argo CD **or** Flux; **static** for an SPA; **lambda** for a zip-packaged function;
+   anything else — Kubernetes with no controller, a container-image function, on-prem — is proposed
+   with its trade-off and decided by you), branch → environment map, the repo's own build/test
+   commands. Each with its reason; it asks only for what the repo cannot say.
 3. **Evaluate the tools for this repo** — the kit's defaults are a snapshot evaluated on a date, not a
    bundle. For each capability (SAST, dependency scan, image scan, workflow audit, updates, deploy):
    does it fit the repo's languages/lockfiles, does the org already run something for this job
@@ -951,15 +954,16 @@ commands it prepares use the real output names.
    | `app-ci.yml` (every PR) | build/test · SAST (only *new* findings block a PR) · SCA: SBOM → vulnerability match (fixable HIGH+) · container: Dockerfile lint → build → image scan → non-root check (server) · workflow lint + security audit |
    | `app-cd-ecs.yml` / `app-cd-gitops.yml` | setup (branch/tag → env; production: merged + CI green) → release: reuse-or-build → **image scan before push** → ECR by digest → SBOM → *(ECS: migration as a one-off task, optional)* → deploy → *(smoke check, team notification — optional)* |
    | `app-cd-static.yml` | setup → **build** (no AWS credentials; secret scan + source-map check of the output) → **deploy** (S3 + CloudFront, smoke test, lagged prune) |
+   | `app-cd-lambda.yml` | setup → **build** (no AWS credentials; size, architecture and secret checks on the zip) → **deploy** (code by hash → publish a version → invoke it → move the alias) |
    | `secret-scan.yml` | the Stage 6 Betterleaks file, byte-identical |
 
 5. **Verify** — `verify.sh --baseline`: actionlint, zizmor and hadolint must pass (the same checks
-   CI runs, from the binary or the same pinned image); the baseline runs Semgrep/Grype/Trivy once so
-   you know whether the **first** CI run will be red, and why.
-6. **Prepare the wiring** — the Terraform contract (OIDC role narrowed to
-   `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR) and the `gh`
-   commands for environments, variables, secrets, tag ruleset and required checks. **Printed, not
-   run.**
+   CI runs, from the binary or the same pinned image); the baseline runs Betterleaks (whole history),
+   Semgrep, Grype and Trivy once so you know whether the **first** CI run will be red, and why.
+6. **Prepare the wiring** — the Terraform contract (OIDC role narrowed to one environment of this
+   repo — its exact `sub`, in whichever of GitHub's two forms the repo issues — least-privilege
+   policy, IMMUTABLE ECR) and the `gh` commands for environments, variables, secrets, tag ruleset and
+   required checks. **Printed, not run.**
 
 ### 3c.3 Gate G3c — you decide
 
@@ -971,10 +975,12 @@ to this repo for 3c.4. Capturing the app repos at G1 is what keeps that loop rar
 create the GitHub Environments with the prepared commands, commit on a branch, open the
 PR (App CI runs on it), mark the checks Required, and merge — the merge is the first deploy to
 `develop`. Production is a release tag (`v1.2.3`) on a commit that is on the release branch and
-passed App CI and the secret scan — the CD `setup` job checks both, on every GitHub plan. Required
-reviewers come on top only where the plan has them: on a **private** repo that is Enterprise Cloud
-(Pro/Team have environments and rulesets but no reviewers; Free has no environments at all). Know
-which you have before you rely on an approval.
+passed App CI and the secret scan; the CD `setup` job checks both. That check lives in the tagged commit, so
+it catches mistakes, not a person who edits it — **two settings do that, and you set them before the
+production role is applied**: a tag ruleset on who may create `v*`, and a `production` environment that
+admits only `v*` tags. Required reviewers come on top only where the plan has them: on a **private**
+repo that is Enterprise Cloud (Pro/Team have environments and rulesets but no reviewers; Free has
+neither environments nor rulesets). Know which you have before you rely on an approval.
 
 **G3c is the review of the app pipeline.** `/infra-review` (G4) covers Terraform and Ansible only — it
 stops on an app repo. What G3c approves stays reviewed afterwards through `CODEOWNERS` (a second person
@@ -1426,12 +1432,14 @@ cd ~/Documents/Devops/<server-repo> && claude
 - [ ] build/test steps are the repo's own, no `TODO(app-cicd)` left unexplained · [ ] `verify.sh` PASS (actionlint, zizmor,
       hadolint) — exit 2 is a FAIL, not a skip
 - [ ] baseline read: first CI run green, or the red cause understood (base image bump / lockfile
-      upgrade / accepted with expiry) · [ ] infra has the OIDC role per environment narrowed to
-      `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR
-- [ ] GitHub: environments + deployment-branch policies, `v*` tag ruleset, production Required
-      reviewers where the plan has them (`gh api repos/<repo>/environments/production --jq
-      '[.protection_rules[].type]'` — empty = no approval gate), required checks set after the first
-      PR run · [ ] first merge deployed to `develop`
+      upgrade / accepted with expiry; a secret finding judged real or false) · [ ] infra has the OIDC role
+      per environment narrowed to this repo's exact `sub` + `:environment:<env>` (prefix read with
+      `gh api …/actions/oidc/customization/sub`), least-privilege policy, IMMUTABLE ECR
+- [ ] **before the production role**: `v*` tag ruleset active, `production` admits only `v*` tags
+- [ ] GitHub: environments + deployment-branch policies, production Required reviewers where the plan
+      has them (`gh api repos/<repo>/environments/production --jq '[.protection_rules[].type]'` — empty
+      = no approval gate), required checks set after the first PR run · [ ] first merge deployed to
+      `develop`
 
 **G4 (after /infra-review)**
 
@@ -1515,15 +1523,16 @@ its own session per repo. **Stages 3 → 4 → 5 → 6 run in one session**; sta
 A: Infrastructure: no — it stops at `terraform plan` (G3) and you run `apply`. Applications: the
 pipeline *installs* deployment (`/app-cicd`, G3c) but never triggers it. App CD runs when **you**
 merge to `develop`/`staging` or push a release tag. Production deploys only a tagged commit that is
-on the release branch and passed App CI and the secret scan, and also waits for Required reviewers
-where the GitHub plan provides them. The merge and the tag are the human gates.
+on the release branch and passed App CI and the secret scan — a tag only the people in the `v*` tag
+ruleset can create — and also waits for Required reviewers where the GitHub plan provides them. The
+merge and the tag are the human gates.
 
 **Q: Is the CI/CD here only for infrastructure?**
 A: Stages 3, 3b and 6 install infrastructure gates (`iac-scan.yml`, `ansible-scan.yml`,
 `secret-scan.yml`). The application repos — server and client — get theirs from Stage 3c
 (`/app-cicd`): it first evaluates which tools fit that repo (the kit's defaults:
 [*Tool choices*](templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch)), then installs App CI on every PR and one CD workflow matched to
-the platform (ECS, a GitOps repo for a cluster's existing Argo CD/Flux, or S3 + CloudFront). Run it
+the platform (ECS, a GitOps repo for a cluster's existing Argo CD/Flux, S3 + CloudFront, or Lambda). Run it
 in each app repo; afterwards only at the moments in [3c.5](#3c5-afterwards--when-to-run-app-cicd-again).
 
 **Q: Once `/iac-implement` has built the infra, is `/app-cicd` called automatically?**

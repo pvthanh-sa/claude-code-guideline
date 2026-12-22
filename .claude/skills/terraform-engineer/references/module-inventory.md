@@ -207,7 +207,9 @@ module "ecs_task_role" {
 
 `subject_claims` has no default, is matched with `StringEquals`, rejects `*`/`?`, and each claim must
 name a repo in `github_repositories` — one role per environment with
-`subject_claims = ["repo:<org>/<repo>:environment:<env>"]`. The role has **no permissions** unless the
+`subject_claims = ["<sub prefix>:environment:<env>"]`. The prefix is `repo:<org>/<repo>`, or
+`repo:<org>@<org-id>/<repo>@<repo-id>` for a repo created, renamed or transferred after 2026-07-15
+(`github_org` / `github_repositories` stay plain names either way). The role has **no permissions** unless the
 caller attaches the target's least-privilege policy to `iam_role_name` (`/iac-implement` Phase 3,
 *Deploy roles for application repos*). `attach_default_permissions_policy = true` is lab only:
 ECR/ECS/CodeDeploy/CloudFront/S3 on `Resource: "*"`.

@@ -218,7 +218,11 @@ an app does not need a second plan/apply after `/app-cicd`. Write `github-deploy
 environment directory with, per app repo:
 
 - `module "aws_oidc_with_github_actions"` (one per app; `create_oidc_provider = false` on all but the
-  first role in the account) with `subject_claims = ["repo:<org>/<repo>:environment:<this env>"]`.
+  first role in the account) with `subject_claims = ["<sub prefix>:environment:<this env>"]`, the prefix
+  from §8.2. **Never derive it from the repo's name:** a repo created, renamed or transferred after
+  2026-07-15 issues `repo:<org>@<org-id>/<repo>@<repo-id>`, and a wrong prefix is a role nobody can
+  assume. Missing from the spec → ask for the output of
+  `gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`.
   The module is fail-closed: `subject_claims` is required and exact (`StringEquals`; `*`, `?`, an
   empty list or a repo outside `github_repositories` fail the plan), and the role holds no
   permissions until you attach them. Leave `attach_default_permissions_policy` at its `false`
@@ -495,7 +499,8 @@ run silently reverts it.
 
 ### Validate chain (local — Layer 2):
 - fmt ✓  validate ✓  tflint [0 errors]  checkov [n failed — report only]  trivy config [0 HIGH/CRIT, tree + per-root tfvars]  [IAM Access Analyzer: n findings | n/a]
-### Deploy roles (spec §8.2): [per app repo: role, trust `repo:<org>/<repo>:environment:<env>`, policy] | none — §8.2 empty
+### Deploy roles (spec §8.2): [per app repo: role, trust `<sub prefix>:environment:<env>`, policy] | none — §8.2 empty
+[production role included → remind: the `v*` tag ruleset and the `production` environment's `v*`-only policy come BEFORE this apply]
 ### CI gate (Layer 3): .github/workflows/iac-scan.yml [installed/refreshed/current] — mark its check Required in branch protection
 
 ### terraform plan: [summary: +X / ~Y / -Z resources]

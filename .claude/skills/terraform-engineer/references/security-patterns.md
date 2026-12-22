@@ -151,11 +151,13 @@ data "aws_iam_policy_document" "github_actions_assume" {
     # Exact subjects, one role per environment. `repo:<org>/<repo>:*` would let ANY workflow run —
     # any branch, any PR from a collaborator, any tag — assume the role; `:environment:<env>` binds
     # it to jobs that declare that GitHub Environment, whose deployment-branch policy and reviewers
-    # then decide who gets the credentials.
+    # then decide who gets the credentials. `github_sub_prefix` is what the repo really issues —
+    # repo:<org>/<repo>, or repo:<org>@<org-id>/<repo>@<repo-id> when it was created, renamed or
+    # transferred after 2026-07-15: gh api repos/<org>/<repo>/actions/oidc/customization/sub
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_org}/${var.github_repo}:environment:${var.environment}"]
+      values   = ["${var.github_sub_prefix}:environment:${var.environment}"]
     }
   }
 }
@@ -168,10 +170,10 @@ target's policy to `iam_role_name`; `attach_default_permissions_policy = true` i
 `Resource: "*"` that includes S3 write/delete on every bucket, Terraform state included:
 
 ```hcl
-subject_claims = ["repo:${var.github_org}/${var.app_repo}:environment:${var.environment}"]
+subject_claims = ["${var.github_sub_prefix}:environment:${var.environment}"]
 ```
 
-The least-privilege policy per deploy target (ECS, GitOps, static) is in the app CI/CD kit:
+The least-privilege policy per deploy target (ECS, GitOps, static, Lambda) is in the app CI/CD kit:
 `knowledge/templates/app-cicd/README.md` → *IAM — least privilege per target*.
 
 ## Network Security

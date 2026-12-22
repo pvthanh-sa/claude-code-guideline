@@ -198,7 +198,7 @@ configures. A request for cloud resources goes back to `/iac-implement`.
 proven by a second *real* run reporting `changed=0`. `--check` cannot prove it: check mode skips
 `command`/`shell`, which is exactly the task class that breaks idempotency.
 
-### Step 3c — Deliver the applications: `/app-cicd [--target ecs|gitops|static] [--infra <env-dir>] [--ci-only]`
+### Step 3c — Deliver the applications: `/app-cicd [--target ecs|gitops|static|lambda] [--infra <env-dir>] [--ci-only] [--local]`
 
 Stages 3, 3b and 6 gate **infrastructure** (`iac-scan.yml`, `ansible-scan.yml`, `secret-scan.yml`).
 This step gives each **application** repo — server and client — its own CI/CD, and runs inside that
@@ -213,10 +213,12 @@ cd ~/Documents/Devops/<web-repo> && claude      # then: /app-cicd --infra <infra
 ```
 
 It needs only the applied infra — not G4–G6 of the infra repo; from here the two sides proceed
-independently. Before the infra exists, `--ci-only` installs App CI alone. The walk-through (who runs
+independently. Before the infra exists, `--ci-only` installs App CI alone; `--local` is for a repo with
+no GitHub remote. The walk-through (who runs
 what, the GitHub hand-off, when to run it again): [`pipeline-usage-guide.md` → Step 3c](pipeline-usage-guide.md#step-3c--app-cicd-gate-g3c--each-application-repo).
 
-The skill detects the repo (container server or static client) and the platform it deploys to.
+The skill detects the repo (container server, Lambda function or static client) and the platform it
+deploys to.
 **Before installing anything it evaluates the tools for this repo** — fit with its languages and
 lockfiles, what the org already runs for the same job, latest release and advisories against each
 pinned version (`tool-currency.py`), licence/data handling, first-run signal — and records the result
@@ -224,12 +226,14 @@ in the app repo's `docs/cicd-decisions.md`. The kit's defaults — one tool per 
 date they were evaluated in [`templates/app-cicd/README.md` → *Tool choices*](templates/app-cicd/README.md#tool-choices--the-evaluated-defaults-and-when-to-switch),
 the only place that list is kept — are a starting point, not a bundle. The
 deploy path follows the platform: ECS (CodeDeploy blue/green in the module library), a GitOps repo for
-a cluster that **already** runs Argo CD or Flux, S3 + CloudFront for an SPA — anything else is
-proposed and decided at the gate, never forced into a template. Whatever the tools, the invariants
-hold: required checks on every PR, scan before push, deploy by digest, build and deploy behind the
-GitHub Environment (one job for a container; a credential-free build job for a static site), OIDC per
-environment, production only from a merged, green release tag — checked in the pipeline, because
-Required reviewers depend on the GitHub plan — and SHA/digest pins kept current by Dependabot.
+a cluster that **already** runs Argo CD or Flux, S3 + CloudFront for an SPA, a version and an alias
+for a zip-packaged Lambda function — anything else is proposed and decided at the gate, never forced
+into a template. Whatever the tools, the invariants hold: required checks on every PR, scan before
+push, deploy by digest, build and deploy behind the GitHub Environment (one job for a container; a
+credential-free build job for a static site or a zip),
+OIDC per environment, production only from a merged, green release tag — checked in the pipeline, and
+locked by two settings that come before the production role: who may create `v*` tags, and a
+`production` environment that admits nothing else — and SHA/digest pins kept current by Dependabot.
 
 The deploy roles themselves belong to the infra repo. When the spec lists the app repos (§8.2),
 `/iac-implement` creates them at G3 — the module accepts only exact claims and attaches no
@@ -238,7 +242,7 @@ the missing contract.
 
 It verifies with the tools CI runs (`verify.sh`: actionlint, zizmor, hadolint; `--baseline` predicts
 the first CI run), and prints — never runs — the Terraform contract (OIDC role per environment
-narrowed to `repo:<org>/<repo>:environment:<env>`, least-privilege policy, IMMUTABLE ECR) and the
+narrowed to the repo's exact `sub` for that environment, least-privilege policy, IMMUTABLE ECR) and the
 `gh` commands for environments, variables, secrets, tag ruleset and required checks.
 **→ Stop at G3c.** You wire GitHub, commit, open the PR, and merge — the merge is the first deploy.
 G3c is the review of the app pipeline (`/infra-review` covers Terraform and Ansible only); after it,

@@ -230,9 +230,11 @@ values.
 
 ## 8.2 Application delivery (Stage 3c — omit if no app repo deploys onto this stack)
 > One OIDC deploy role per app repo **per environment**, trusting exactly
-> `repo:<org>/<repo>:environment:<env>`, least-privilege for its target — `/iac-implement` creates
-> them in the first apply, so onboarding the app needs no second infra change.
-| App repo (`org/repo`) | Kind | Target | Branch → environment | Runtime secrets |
+> `<sub prefix>:environment:<env>`, least-privilege for its target — `/iac-implement` creates
+> them in the first apply, so onboarding the app needs no second infra change. The prefix is a fact to
+> ask for, never derived (two forms exist): `gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`;
+> a repo that does not exist yet must be created first.
+| App repo (`org/repo`) | OIDC `sub` prefix | Kind | Target | Branch → environment | Runtime secrets |
 - **GitHub plan of the app repos:** <Free | Pro | Team | Enterprise Cloud> — private repo: Free has no
   environments; Pro/Team no Required reviewers; Enterprise Cloud all
 
