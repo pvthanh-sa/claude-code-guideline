@@ -49,6 +49,9 @@ covers them; listed here so an upgrade does not drop them.
 ## First-run baseline
 
 `verify.sh --baseline` on <date>: secrets <n> · Semgrep <n> blocking · Grype <n> · Trivy <n | n/a>.
+
+With `--local` this is the gate itself: `verify.sh --local`, and on a new clone first
+`git config core.hooksPath .githooks`.
 What was done about each: <fixed / accepted in .grype.yaml|.trivyignore|.gitleaksignore until <date>
 because … / left for the team>.
 

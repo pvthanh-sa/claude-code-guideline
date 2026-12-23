@@ -7,7 +7,7 @@
 #            every dependency's install scripts run here, so there is nothing to steal.
 #   deploy   ONE job behind the GitHub Environment, running only the AWS CLI on the checked zip:
 #            check the function → upload the code, by hash → publish a version → invoke that version
-#            → move the alias → record the release
+#            → move the alias → check the public URL → record the release
 #
 # Two jobs, like the static front end and for the same reason: `npm ci` runs every dependency's install
 # scripts, and in a job with `id-token: write` any of them could mint the production OIDC token.
@@ -15,7 +15,9 @@
 # With an alias (variable LAMBDA_ALIAS — the callers use that alias) a release is atomic: the new
 # version is invoked BEFORE the alias moves, a failing one never gets traffic, and rollback is moving
 # the alias back. Without one the callers run $LATEST: new code is live the moment it is uploaded, and
-# the smoke test can only report. Prefer the alias; it is a Terraform change (README → Lambda).
+# the smoke test can only report. The version is then published AFTER the smoke test, so every published
+# version is one that passed — the list to roll back from. Prefer the alias; it is a Terraform change
+# (README → Lambda).
 #
 # Terraform owns the function: role, memory, timeout, environment variables, triggers. This workflow
 # never touches them, and Terraform must ignore the code (README → Lambda), or its next apply puts the
@@ -199,7 +201,7 @@ jobs:
           name: lambda-${{ needs.setup.outputs.environment }}-${{ github.sha }}
           path: ${{ runner.temp }}/package
           if-no-files-found: error
-          retention-days: 30         # also the rollback source: re-running `deploy` reuses it
+          retention-days: 30         # re-running `deploy` reuses it
 
   deploy:
     name: deploy (${{ needs.setup.outputs.environment }})
@@ -256,22 +258,31 @@ jobs:
 
       # By hash: Lambda reports CodeSha256 = base64(SHA-256 of the zip), so every step below can check
       # that the function holds exactly the bytes the build job produced.
-      - name: Upload the code and publish a version
-        id: publish
+      - name: Upload the code
+        id: upload
         env:
           ZIP: ${{ runner.temp }}/package/lambda.zip
-          RUN: ${{ github.run_id }}
         run: |
           set -euo pipefail
           want=$(openssl dgst -sha256 -binary "$ZIP" | base64 -w0)
+          echo "want=$want" >> "$GITHUB_OUTPUT"
           IFS=$'\t' read -r type arch before < <(aws lambda get-function-configuration --function-name "$LAMBDA_FUNCTION_NAME" \
                                                    --query '[PackageType, Architectures[0], CodeSha256]' --output text)
           [ "$type" = Zip ] || { echo "::error::$LAMBDA_FUNCTION_NAME is packaged as '$type'; this workflow ships zip packages"; exit 1; }
           [ "$arch" = "$ARCHITECTURE" ] || { echo "::error::$LAMBDA_FUNCTION_NAME runs on $arch, this package is built for $ARCHITECTURE — set ARCHITECTURE to match"; exit 1; }
+          # What to go back to, read before anything changes. With an alias: the version it points to.
+          # Without: the version holding the code that is live now, else the newest one with other code.
           if [ -n "$LAMBDA_ALIAS" ]; then
             previous=$(aws lambda get-alias --function-name "$LAMBDA_FUNCTION_NAME" --name "$LAMBDA_ALIAS" --query FunctionVersion --output text)
-            echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          else
+            IFS=$'\t' read -r previous previous_sha < <(aws lambda list-versions-by-function --function-name "$LAMBDA_FUNCTION_NAME" --output json \
+              | jq -r --arg live "$before" --arg want "$want" '
+                  [.Versions[] | select(.Version != "$LATEST" and .CodeSha256 != $want)] | sort_by(.Version | tonumber)
+                  | (map(select(.CodeSha256 == $live)) | last) // last // {} | [.Version // "none", .CodeSha256 // "none"] | @tsv') || true
+            [ -n "${previous:-}" ] || { echo "::error::could not list the versions of $LAMBDA_FUNCTION_NAME (the deploy role needs lambda:ListVersionsByFunction) — nothing was changed"; exit 1; }
+            echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
           fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
           if [ "$before" = "$want" ]; then
             echo "$LAMBDA_FUNCTION_NAME already holds this package — not uploaded again"
           else
@@ -280,38 +291,52 @@ jobs:
             echo "uploaded=true" >> "$GITHUB_OUTPUT"
             aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
           fi
-          # Refused by Lambda when the code is no longer the one uploaded above (someone else deployed).
-          version=$(aws lambda publish-version --function-name "$LAMBDA_FUNCTION_NAME" --code-sha256 "$want" \
-                      --description "${GITHUB_SHA:0:12} $GITHUB_REF_NAME run $RUN" --query Version --output text)
-          [[ "$version" =~ ^[0-9]+$ ]] || { echo "::error::publish-version returned '$version'"; exit 1; }
-          aws lambda wait published-version-active --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "$LAMBDA_FUNCTION_NAME version $version = CodeSha256 $want"
 
+      # The order depends on the alias. With one: publish, then invoke the version nobody calls yet.
+      # Without: invoke $LATEST, which is what the callers run, and publish only what passed.
       # The CLI exits 0 when the function itself fails: the answer is in FunctionError. The response body
       # and the error message are not printed — they can hold data; the function's log group has them.
-      - name: Invoke the new version (smoke test)
+      - name: Publish a version and invoke it (smoke test)
+        id: publish
         env:
+          WANT: ${{ steps.upload.outputs.want }}
+          RUN: ${{ github.run_id }}
           EVENT_FILE: ${{ runner.temp }}/package/smoke-event.json
           RESPONSE: ${{ runner.temp }}/response.json
-          VERSION: ${{ steps.publish.outputs.version }}
         run: |
           set -euo pipefail
-          if [ ! -f "$EVENT_FILE" ]; then
-            echo "::warning::no deploy/lambda/smoke-event.json — version $VERSION was not invoked before release"; exit 0
+          publish() {
+            # Refused by Lambda when the code is no longer the one uploaded above (someone else deployed).
+            version=$(aws lambda publish-version --function-name "$LAMBDA_FUNCTION_NAME" --code-sha256 "$WANT" \
+                        --description "${GITHUB_SHA:0:12} $GITHUB_REF_NAME run $RUN" --query Version --output text)
+            [[ "$version" =~ ^[0-9]+$ ]] || { echo "::error::publish-version returned '$version'"; exit 1; }
+            aws lambda wait published-version-active --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "$LAMBDA_FUNCTION_NAME version $version = CodeSha256 $WANT"
+          }
+          smoke() {  # smoke <qualifier> <what a failure means>
+            local meta code
+            if [ ! -f "$EVENT_FILE" ]; then
+              echo "::warning::no deploy/lambda/smoke-event.json — $1 was not invoked"; return 0
+            fi
+            meta=$(aws lambda invoke --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$1" \
+                     --payload "fileb://$EVENT_FILE" --output json "$RESPONSE")
+            if [ -n "$(jq -r '.FunctionError // empty' <<<"$meta")" ]; then
+              echo "::error::$1 failed: $(jq -r '.errorType // "unknown error"' "$RESPONSE") — see its log group; $2"; exit 1
+            fi
+            if [ -n "$SMOKE_STATUS_CODE" ]; then
+              code=$(jq -r 'if type == "object" then .statusCode // "none" else "none" end' "$RESPONSE")
+              [ "$code" = "$SMOKE_STATUS_CODE" ] || { echo "::error::$1 answered statusCode $code, expected $SMOKE_STATUS_CODE; $2"; exit 1; }
+            fi
+            echo "$1 answered as expected"
+          }
+          if [ -n "$LAMBDA_ALIAS" ]; then
+            publish
+            smoke "$version" "the alias was not moved, no traffic reaches it"
+          else
+            smoke "\$LATEST" "it IS LIVE (no alias) and was not published as a version — roll back as the summary says"
+            publish
           fi
-          state="the alias was not moved, no traffic reaches it"
-          [ -n "$LAMBDA_ALIAS" ] || state="it IS LIVE (no alias) — roll back as the summary says"
-          meta=$(aws lambda invoke --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$VERSION" \
-                   --payload "fileb://$EVENT_FILE" --output json "$RESPONSE")
-          if [ -n "$(jq -r '.FunctionError // empty' <<<"$meta")" ]; then
-            echo "::error::version $VERSION failed: $(jq -r '.errorType // "unknown error"' "$RESPONSE") — see its log group; $state"; exit 1
-          fi
-          if [ -n "$SMOKE_STATUS_CODE" ]; then
-            code=$(jq -r 'if type == "object" then .statusCode // "none" else "none" end' "$RESPONSE")
-            [ "$code" = "$SMOKE_STATUS_CODE" ] || { echo "::error::version $VERSION answered statusCode $code, expected $SMOKE_STATUS_CODE; $state"; exit 1; }
-          fi
-          echo "version $VERSION answered as expected"
 
       - name: Move the alias to the new version
         id: shift
@@ -324,12 +349,30 @@ jobs:
           aws lambda update-alias --function-name "$LAMBDA_FUNCTION_NAME" --name "$LAMBDA_ALIAS" \
             --function-version "$VERSION" --routing-config 'AdditionalVersionWeights={}' --query FunctionVersion --output text
 
+      # The path the callers take — function URL or API Gateway, CloudFront, its origin access — which a
+      # direct invoke does not touch. Optional: variable SMOKE_URL, and SMOKE_EXPECT_STATUS for an endpoint
+      # that answers something else without credentials (401). It runs after the release: it reports.
+      - name: Check the public URL
+        if: vars.SMOKE_URL != ''
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+          EXPECT_STATUS: ${{ vars.SMOKE_EXPECT_STATUS || '200' }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$SMOKE_URL") || code=000
+            if [ "$code" = "$EXPECT_STATUS" ]; then echo "$SMOKE_URL → $code, as expected"; exit 0; fi
+            echo "attempt $i: $SMOKE_URL → $code, expected $EXPECT_STATUS"; [ "$i" = 6 ] || sleep 10
+          done
+          echo "::error::$SMOKE_URL answered $code, expected $EXPECT_STATUS — the new code is live; roll back as the summary says"; exit 1
+
       - name: Deployment summary
         if: always()
         env:
           VERSION: ${{ steps.publish.outputs.version }}
-          PREVIOUS: ${{ steps.publish.outputs.previous }}
-          UPLOADED: ${{ steps.publish.outputs.uploaded }}
+          PREVIOUS: ${{ steps.upload.outputs.previous }}
+          PREVIOUS_SHA: ${{ steps.upload.outputs.previous_sha }}
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
           SHIFTED: ${{ steps.shift.outcome }}
           SHA256: ${{ needs.build.outputs.sha256 }}
           STATUS: ${{ job.status }}
@@ -343,6 +386,7 @@ jobs:
             echo "| Commit | \`$GITHUB_SHA\` |"
             echo "| Function | \`$LAMBDA_FUNCTION_NAME\` |"
             echo "| Version | \`${VERSION:-not published}\` |"
+            echo "| Before this run | version \`${PREVIOUS:-unknown}\` |"
             echo "| Alias | \`${LAMBDA_ALIAS:-none — callers run \$LATEST}\` |"
             echo "| Package sha256 | \`$SHA256\` |"
             echo
@@ -358,10 +402,24 @@ jobs:
               echo '```'
               echo "aws lambda update-alias --function-name $LAMBDA_FUNCTION_NAME --name $LAMBDA_ALIAS --function-version ${PREVIOUS:-<previous version>} --routing-config 'AdditionalVersionWeights={}'"
               echo '```'
+            elif [ -z "$PREVIOUS" ]; then
+              echo "Nothing to roll back: the run stopped before it changed the function."
             else
-              [ "$UPLOADED" != true ] || echo "The new code is live: callers run \$LATEST."
-              echo "Open the previous release's **App CD** run and re-run only its \`deploy\` job (\"Re-run job\"): it"
-              echo "uploads that run's own zip again and checks the hash, while the artifact is kept (30 days)."
+              if [ "$UPLOADED" = true ]; then echo "The new code is live: callers run \$LATEST."; else echo "This run uploaded nothing."; fi
+              echo
+              if [[ "$PREVIOUS" =~ ^[0-9]+$ ]]; then
+                echo "Put the code of version \`$PREVIOUS\` back. It works as long as that version exists. Run it with an"
+                echo "operator role (\`lambda:GetFunction\`, \`lambda:UpdateFunctionCode\`); the upload happens only if the hash matches:"
+                echo
+                echo '```'
+                echo "aws lambda get-function --function-name $LAMBDA_FUNCTION_NAME --qualifier $PREVIOUS --query Code.Location --output text \\"
+                echo "  | sed 's/.*/url = \"&\"/' | curl -sSf -K - -o rollback.zip"
+                echo "[ \"\$(openssl dgst -sha256 -binary rollback.zip | base64 -w0)\" = '$PREVIOUS_SHA' ] \\"
+                echo "  && aws lambda update-function-code --function-name $LAMBDA_FUNCTION_NAME --architectures $ARCHITECTURE --zip-file fileb://rollback.zip --query CodeSha256"
+                echo '```'
+              else
+                echo "No earlier version with other code exists: fix and release again."
+              fi
             fi
             echo
             echo "Code only: configuration, environment variables and triggers are Terraform's."

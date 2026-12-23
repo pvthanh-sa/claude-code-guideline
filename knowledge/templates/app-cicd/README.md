@@ -50,6 +50,7 @@ templates, verifies them, stops at gate G3c), or by hand from this directory.
 | `app-cd-static.yml` | `.github/workflows/` | static client → S3 → CloudFront |
 | `app-cd-lambda.yml` | `.github/workflows/` | zip-packaged function → Lambda version → alias |
 | `../secret-scan/secret-scan.yml` + `gitleaks.toml` | `.github/workflows/`, `.gitleaks.toml` | every repo — the Stage 6 files, unchanged |
+| `../secret-scan/pre-commit` | `.githooks/pre-commit` | `--local` only (no remote, so no pre-push) — unchanged; `core.hooksPath` set in every clone |
 | `dependabot.yml` | `.github/` | every repo — keeps the SHA pins current |
 | `hadolint.yaml` | `.hadolint.yaml` | server |
 | `CODEOWNERS.template` | `.github/CODEOWNERS` (merged) | every repo — a second person reviews workflow, deploy-config and ignore-file changes |
@@ -100,7 +101,7 @@ Each row says what would change the answer.
 | Deploy, ECS | **render + deploy task definition** (aws-actions) | One action serves both controllers: CODE_DEPLOY (the module library's `ecs` + `codedeploy`) → CodeDeploy blue/green; ECS controller (rolling, or native `BLUE_GREEN`) → UpdateService. | — |
 | Deploy, Kubernetes | **Whatever the cluster already runs.** With a GitOps controller (**Argo CD or Flux** — the template is controller-agnostic: CI writes a digest into a Kustomize overlay, the controller syncs) | CI holds no cluster credentials. Every rollout and rollback is a commit; production promotion is a pull request on the GitOps repo. | **No controller:** a CI deploy (`helm upgrade --atomic` over OIDC → an EKS access entry scoped to the namespace) — simpler for one cluster and a small team; no template yet. Adding a controller is an infra decision (spec, G1), not a pipeline side effect. **Argo CD Image Updater / Flux image automation** if the controller should watch ECR instead of CI writing to Git. |
 | Deploy, static | **S3 sync + CloudFront invalidation + smoke test, lagged prune** | House pattern (`rules/cicd.md`): content-hashed files first (immutable cache — decided **per file name**, so an unhashed `public/assets/logo.png` is never cached for a year), then the rest (`no-cache`), invalidate and wait, load the page and every script and stylesheet it references, and only then delete files older than the **previous** release (`_deploy/release-manifest.txt`) — so a page still cached in a browser keeps its scripts. Built in a job with no AWS credentials, on an exact Node version; the build output is scanned for secrets (Betterleaks) and refused if it carries source maps; the deploy job only ships the checksummed artifact. | — |
-| Deploy, Lambda (zip) | **`update-function-code` → publish a version → invoke it → move the alias**, AWS CLI only | Same split build as the static target. The deploy is by hash (Lambda's `CodeSha256` against the zip that was built), the new version is invoked before the alias gives it traffic, and rollback is moving the alias back. Touches the code only; the rest of the function stays Terraform's. | The repo already deploys with **SAM, Serverless Framework or CDK** — keep it, in the same two-job shape: those tools also own the configuration, so they replace Terraform for that function, not this step. **CodeDeploy** for a gradual shift (canary + alarms) on the alias. |
+| Deploy, Lambda (zip) | **`update-function-code` → publish a version → invoke it → move the alias** (no alias: invoke, then publish), AWS CLI only | Same split build as the static target. The deploy is by hash (Lambda's `CodeSha256` against the zip that was built), the new version is invoked before the alias gives it traffic, and rollback is moving the alias back. Touches the code only; the rest of the function stays Terraform's. | The repo already deploys with **SAM, Serverless Framework or CDK** — keep it, in the same two-job shape: those tools also own the configuration, so they replace Terraform for that function, not this step. **CodeDeploy** for a gradual shift (canary + alarms) on the alias. |
 
 **How the common "SonarQube → Gitleaks → Syft/Grype → build/push → Trivy → Argo CD" shape maps
 here:** it is one valid shape, and each step went through the criteria above rather than being
@@ -225,7 +226,7 @@ meaning, and add a missing one as an output (the region included), never as a ha
 | `APP_SECRETS_ARN` | **secret** (it embeds the account ID) | ecs, when `deploy/ecs/<env>.secrets` exists | `ecs` → `app_secrets_arn` (`create_app_secret = true`) |
 | `APPSPEC_S3_URI` | variable, optional | ecs, only where `rds_rotation_rollout` (`codedeploy_s3_appspec`) is deployed | `s3://<codedeploy s3_bucket_name>/<the codedeploy_targets[].s3_key>` — e.g. `appspec-rotation-latest.yaml` |
 | `DEPLOY_WAIT_MINUTES` | variable, optional | ecs | default 30 — raise it when the CodeDeploy config shifts traffic slowly (Linear/Canary + bake time); keep it under the job's 90-minute timeout |
-| `SMOKE_URL` | variable, optional | ecs | a cheap endpoint that touches the app's own dependencies (database, cache), checked after the deploy completes |
+| `SMOKE_URL` | variable, optional | ecs, lambda | a cheap endpoint that touches the app's own dependencies (database, cache), checked after the deploy completes. lambda: the public URL, so the path callers take (function URL, CloudFront) is checked too |
 | `DEPLOY_NOTIFY_TOPIC` | variable, optional | ecs, static, lambda | the **name** of the `chatbot_slack` module's SNS topic (last segment of `chatbot_sns_topic_arn` — the ARN carries the account ID) |
 | `CODEDEPLOY_APPLICATION` | variable | ecs (CODE_DEPLOY) | `codedeploy` input `app_name` (the module has no name output) |
 | `CODEDEPLOY_DEPLOYMENT_GROUP` | variable | ecs (CODE_DEPLOY) | `"<app_name>-dg"` |
@@ -236,7 +237,7 @@ meaning, and add a missing one as an output (the region included), never as a ha
 | `S3_BUCKET` | variable | static | `s3_frontend` → `bucket_name` |
 | `CLOUDFRONT_DISTRIBUTION_ID` | variable | static | `s3_frontend` / `cloudfront` → `cloudfront_distribution_id` |
 | `SITE_URL` / `SMOKE_TEST` | variable, optional | static | the public URL the smoke test loads (default: the distribution's domain) / `false` only for a site the runner cannot reach at all (IP allow-list) — record why in `docs/cicd-decisions.md` |
-| `SMOKE_EXPECT_STATUS` | variable, optional | static | for a site behind a gate: what a visitor without credentials gets (`401`, `403`). The deploy then fails if the gate is open. Default `200` |
+| `SMOKE_EXPECT_STATUS` | variable, optional | static, lambda | for a site or `SMOKE_URL` behind a gate: what a visitor without credentials gets (`401`, `403`). The deploy then fails if the gate is open. Default `200` |
 | `SMOKE_BASIC_AUTH` | **secret**, optional | static | `user:password` for a Basic-auth gate — the smoke test then also checks the page behind it. Sent over https only, never across a redirect |
 | `LAMBDA_FUNCTION_NAME` | variable | lambda | the function's name |
 | `LAMBDA_ALIAS` | variable, optional | lambda | the alias the callers use (*Lambda* below); unset = they run `$LATEST` |
@@ -318,9 +319,14 @@ a typo fails in seconds with a readable message, before anything is built or pus
 - **Point the callers at the alias** — the function URL (`qualifier = "live"`), the API Gateway
   integration, the event source mapping — and set `LAMBDA_ALIAS=live`. A release is then atomic: a
   version that fails its smoke test never gets traffic, and rollback takes a second. With callers on
-  `$LATEST` the upload itself is the release, and the smoke test can only report it.
+  `$LATEST` the upload itself is the release, and the smoke test can only report it; the version is
+  published after that test, so a version that exists is one that passed.
 - **Configuration is part of a version.** An environment variable or memory change made by Terraform
   reaches the alias with the next deploy, not at apply.
+- **A value the code reads once at start** (an SSM parameter, a secret) is not re-read when it changes:
+  running instances keep the old one, and deploying the same code again changes nothing. Keep a variable
+  for this in Terraform (`CONFIG_REVISION = "2"`) and raise it: the apply starts fresh instances; with an
+  alias, then re-run the last deploy, which publishes a version with the new configuration.
 - **Limits:** 50 MB for the zip (direct upload), 250 MB unzipped. A larger zip goes through a versioned S3
   bucket (`update-function-code --s3-bucket --s3-key`, plus `s3:PutObject` on it) — a change to the
   template, not a setting. Every deploy keeps a version; prune old ones now and then
@@ -491,6 +497,7 @@ data "aws_iam_policy_document" "github_deploy" {
       "lambda:UpdateFunctionCode", "lambda:PublishVersion",
       "lambda:InvokeFunction",                                 # only with deploy/lambda/smoke-event.json
       "lambda:GetAlias", "lambda:UpdateAlias",                 # only with LAMBDA_ALIAS
+      "lambda:ListVersionsByFunction",                         # only without it: finds the version to go back to
     ]
     resources = [aws_lambda_function.api.arn, "${aws_lambda_function.api.arn}:*"]
   }
@@ -601,7 +608,7 @@ job's step summary and log — same reasoning as `iac-scan.yml`.
 | ECS | Run the command the deploy's summary prints: it redeploys the **previous task definition** — the previous image and task settings, no rebuild, no re-scan. It does **not** restore what lives outside them: secrets resolve to their current value, and a migration that ran stays applied (hence expand-only). CODE_DEPLOY: `stop-deployment --auto-rollback-enabled` while in progress, `create-deployment` with the previous revision after it completed. ECS controller: `update-service --task-definition <family:revision>`. A human runs it with an **operator role** for that environment (`ecs:UpdateService`, `codedeploy:CreateDeployment`/`StopDeployment`, `iam:PassRole` on the task roles) — the deploy role trusts only this workflow. Re-running an older run / tagging a known-good commit is a roll-forward (≤ 30 days, re-scanned). |
 | GitOps | `git revert` the deploy commit in the GitOps repo (production: revert the merged PR). Never roll back by hand in the cluster — the controller reconciles it back to Git (Argo CD self-heal, Flux drift correction). |
 | Static | Re-run only the **`deploy` job** of the previous release's App CD run: it ships that run's own build artifact again — no rebuild, no new dependencies — while the artifact is kept (30 days). The previous release's files are still in the bucket (the prune keeps one release back). The `s3_frontend` bucket is versioned, so objects can also be restored from S3 for 30 days. |
-| Lambda | With an alias: run the `update-alias` command the deploy's summary prints — immediate, nothing is uploaded. A human runs it with an operator role (`lambda:UpdateAlias`). Without one: re-run only the **`deploy` job** of the previous release's App CD run, which uploads that run's own zip again (kept 30 days). Code and the version's configuration go back; data and secrets do not. |
+| Lambda | With an alias: run the `update-alias` command the deploy's summary prints — immediate, nothing is uploaded. A human runs it with an operator role (`lambda:UpdateAlias`). Without one: run the commands the summary prints — they download the code of the previous version, check its hash and upload it (`lambda:GetFunction`, `lambda:UpdateFunctionCode`), for as long as that version exists; re-running only the **`deploy` job** of the previous release does the same within 30 days. With an alias the version's configuration goes back too; without one only the code. Data and secrets never do. |
 
 ---
 
@@ -625,7 +632,8 @@ job's step summary and log — same reasoning as `iac-scan.yml`.
 | Visitors keep the old version for days (Nuxt) | `_nuxt/builds/latest.json` was cached as immutable — `NO_CACHE_PATHS: _nuxt/builds`. Browsers that already hold it keep it until it expires. |
 | Lambda: `runs on x86_64, this package is built for arm64` | `ARCHITECTURE` does not match the function — set it, and build native modules on that architecture. |
 | Lambda: `CodeSHA256 (…) is different from current CodeSHA256` | Something else updated the function between the upload and the publish — a manual deploy, or a Terraform apply that does not ignore the code. Find it, then re-run the job. |
-| Lambda: `version N failed: Runtime.ImportModuleError` | The package misses a module, or the handler path is wrong. With an alias nothing was released. |
+| Lambda: `<version> failed: Runtime.ImportModuleError` | The package misses a module, or the handler path is wrong. With an alias nothing was released; `$LATEST failed` means there is none and the code is live — roll back as the summary says. |
+| Lambda: `could not list the versions` | No alias, and the deploy role lacks `lambda:ListVersionsByFunction` (*IAM*). Nothing was changed. |
 | `env-file-committed` in the secret scan | A `.env.<mode>` file is in the history. Public build values belong in `deploy/static/<env>.env`; real ones: rotate, then clean the history (`../secret-scan/README.md`). |
 | Static smoke test: `/assets/x.js → 200 text/html` | The page references a file the deploy did not upload — the SPA fallback answered with `index.html`. Check `BUILD_DIR` / the framework's asset path. Nothing was pruned. |
 | `… was pushed by another run meanwhile` | Two environments built the same commit at once. Re-run the job: it reuses that image and re-scans it. |

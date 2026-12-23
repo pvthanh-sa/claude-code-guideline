@@ -10,11 +10,13 @@
 # the first CI run is not a surprise. Baseline results are information, never a FAIL:
 #   betterleaks over the history    semgrep p/default (full scan)    syft SBOM → grype
 #   docker build + trivy image (only with a Dockerfile)
-# The baseline reads a throwaway clone of HEAD with the working tree's uncommitted files committed on
-# top (ignored files excluded) — what the pull request will contain, not what is on disk.
+# The baseline reads a throwaway clone of HEAD with the working tree's uncommitted changes committed on
+# top, deletions and renames included (ignored files excluded) — what the pull request will contain, not
+# what is on disk.
 # --local is for a repo with no GitHub (/app-cicd --local): no workflow gates, and the same scanners
-# become the gate — a blocking finding FAILS. Set SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true for a
-# static client (there is no app-ci.yml to read it from).
+# become the gate — a blocking finding FAILS. It also warns when no pre-commit hook is active.
+# Whether devDependencies count is read from app-ci.yml, else $SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES,
+# else the repo's .syft.yaml (what --local writes). With none of them --local counts them, and says so.
 # The vulnerability databases (about 6 GB) stay in ~/.cache/app-cicd-verify: the first run downloads
 # them, later ones take seconds. Safe to delete at any time.
 #
@@ -95,7 +97,18 @@ tally() {
 }
 
 if [ "$localrun" = 1 ]; then
-  echo "SKIP  actionlint, zizmor — --local: this repo has no GitHub workflows"
+  echo "SKIP  actionlint, zizmor — --local"
+  wfn=$(find .github/workflows -maxdepth 1 \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | wc -l | tr -d ' ')
+  [ "$wfn" = 0 ] || echo "WARN  $wfn workflow file(s) in .github/workflows were NOT checked — remove them (git rm), or run without --local"
+  # core.hooksPath lives in .git/config: a new clone has the hook file and no hook.
+  hook="$(git rev-parse --git-path hooks)/pre-commit"
+  kit_hook="$(dirname "$(readlink -f "$0")")/../../../../knowledge/templates/secret-scan/pre-commit"
+  if [ ! -x "$hook" ]; then
+    echo "WARN  no active pre-commit hook ($hook): commits are not scanned for secrets."
+    echo "      Turn it on in this clone: chmod +x .githooks/pre-commit && git config core.hooksPath .githooks"
+  elif [ -f "$kit_hook" ] && ! cmp -s "$hook" "$kit_hook"; then
+    echo "note  $hook is not the kit's current pre-commit hook — compare it with $(readlink -f "$kit_hook")"
+  fi
 else
 # --- gate 1: actionlint --------------------------------------------------------------------------
 wfs=$(ls .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null)
@@ -224,22 +237,24 @@ if [ $baseline = 1 ]; then
     out=$(mktemp -d); img="app-cicd-baseline:$$"
     # Removes only what this run created: its own temp dir and its own image tag.
     trap 'rm -rf "$out"; docker image rm -f "$img" >/dev/null 2>&1' EXIT
-    # What the pull request will contain: HEAD's history, plus the uncommitted files (the workflows and
-    # .grype.yaml this skill just wrote, say) as one commit that exists only in the clone.
+    # What the pull request will contain: HEAD's history, plus the uncommitted changes (the workflows and
+    # .grype.yaml this skill just wrote, say) as one commit that exists only in the clone. The clone's
+    # files are emptied first, then filled from the real tree: a path that is gone — deleted, `git rm`,
+    # the old name of a `git mv` — is then gone in the clone too.
     git clone -q --no-hardlinks "$root" "$out/src" 2>/dev/null
+    (cd "$out/src" && git ls-files -z | xargs -0 -r rm -f -- 2>/dev/null)
     git ls-files -z --cached --others --exclude-standard | while IFS= read -r -d '' f; do
-      if [ -e "$f" ] || [ -L "$f" ]; then
-        mkdir -p "$out/src/$(dirname "$f")" && cp -pPR "$f" "$out/src/$f"
-      else
-        rm -f "$out/src/$f"     # deleted in the working tree
+      if [ -L "$f" ] || [ -f "$f" ]; then     # a directory here is a submodule or a nested repo: not in a CI checkout
+        mkdir -p "$out/src/$(dirname "$f")" && cp -pP "$f" "$out/src/$f"
       fi
     done
-    extra=$(git -C "$out/src" status --porcelain -uall | wc -l | tr -d ' ')
+    # -f: an ignored file someone staged with `git add -f` will be committed, so it must be scanned.
+    git -C "$out/src" add -A -f
+    extra=$(git -C "$out/src" status --porcelain | wc -l | tr -d ' ')
     if [ "$extra" != 0 ]; then
-      git -C "$out/src" add -A
       git -C "$out/src" -c user.name=baseline -c user.email=baseline@localhost -c commit.gpgsign=false \
         -c core.hooksPath=/dev/null commit -qm baseline
-      echo "scanning HEAD + $extra uncommitted file(s)"
+      echo "scanning HEAD + $extra uncommitted change(s)"
     fi
     # The modes a CI checkout has, whatever this machine's umask: a Dockerfile step that runs as a
     # non-root user must be able to read its files. $out itself stays 0700.
@@ -258,6 +273,7 @@ except Exception as e:
     print(f"secrets : could not run ({e})"); raise SystemExit(2)
 subject, _, tip = sys.argv[2].rpartition(" ")
 print(f"secrets : {len(r)} finding(s) in the history — {len(r)} would block (betterleaks)")
+r.sort(key=lambda x: (x["File"], x["StartLine"], x["RuleID"], x.get("Commit", "")))   # so two runs can be compared
 for x in r[:20]:
     new = subject == "baseline" and x.get("Commit") == tip
     print(f"          {x['RuleID']}  {x['File']}:{x['StartLine']}  "
@@ -282,6 +298,12 @@ c = collections.Counter(x["extra"].get("severity", "?").upper() for x in r)
 blocking = sum(v for k, v in c.items() if k in ("ERROR", "HIGH", "CRITICAL"))
 print(f"semgrep : {len(r)} finding(s) {dict(c)} — {blocking} would block a push-to-branch scan "
       "(PRs only block on NEW ones)")
+rank = {"CRITICAL": 0, "ERROR": 1, "HIGH": 2, "WARNING": 3, "MEDIUM": 4}
+r.sort(key=lambda x: (rank.get(x["extra"].get("severity", "?").upper(), 9), x["path"], x["start"]["line"], x["check_id"]))
+for x in r[:20]:
+    print(f"          {x['extra'].get('severity', '?').upper()}  {x['path']}:{x['start']['line']}  {x['check_id'].rsplit('.', 1)[-1]}")
+if len(r) > 20:
+    print(f"          … and {len(r) - 20} more")
 raise SystemExit(1 if blocking else 0)
 PY
     tally semgrep $?
@@ -291,14 +313,27 @@ PY
     # directory scan ignores that switch and drops every dev-only package of a static client.
     devdeps=$(sed -nE "s/^[[:space:]]*SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES:[[:space:]]*['\"]?(true|false).*/\1/p" \
                 .github/workflows/app-ci.yml 2>/dev/null | head -1)
-    devdeps="${devdeps:-${SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES:-false}}"
+    devdeps="${devdeps:-${SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES:-}}"
+    sargs=()
+    if [ -f "$out/src/.syft.yaml" ]; then
+      sargs=(-c /src/.syft.yaml)
+      [ -n "$devdeps" ] || devdeps=$(sed -nE 's/^[[:space:]]+include-dev-dependencies:[[:space:]]*(true|false).*/\1/p' "$out/src/.syft.yaml" | head -1)
+    fi
+    if [ -z "$devdeps" ]; then
+      devdeps=false
+      # The only gate there is must not pass because nobody said whether they count.
+      if [ "$localrun" = 1 ] && git -C "$out/src" grep -q '"devDependencies"' -- package.json '*/package.json' 2>/dev/null; then
+        devdeps=true
+        echo "note  devDependencies: no choice recorded, so they count. Record it in .syft.yaml — javascript: include-dev-dependencies: true (static client) | false (server)"
+      fi
+    fi
     # Kept between runs; both tools refresh a stale database themselves. Not their default cache: one
     # left root-owned by an older `sudo`/container run fails the scan. The grype image has no writable
     # /tmp for a non-root user, so its temp files go here too.
     cache="${XDG_CACHE_HOME:-$HOME/.cache}/app-cicd-verify"; mkdir -p "$cache"
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e SYFT_CHECK_FOR_APP_UPDATE=false \
       -e SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES="$devdeps" -v "$out/src:/src:ro" "$IMG_SYFT" \
-      dir:/src -o syft-json -q > "$out/sbom.json" 2>"$out/syft.err"
+      dir:/src "${sargs[@]}" -o syft-json -q > "$out/sbom.json" 2>"$out/syft.err"
     gargs=(); [ -f "$out/src/.grype.yaml" ] && gargs=(--config /src/.grype.yaml)   # CI's accepted risks
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/cache -e TMPDIR=/cache -e GRYPE_DB_CACHE_DIR=/cache/db \
       -v "$cache:/cache" -v "$out/src:/src:ro" -v "$out/sbom.json:/sbom.json:ro" "$IMG_GRYPE" \
@@ -314,6 +349,24 @@ c = collections.Counter(x["vulnerability"]["severity"] for x in m)
 block = c.get("High", 0) + c.get("Critical", 0)
 print(f"grype   : {len(m)} fixable finding(s) {dict(c)} in {n} package(s), devDependencies "
       f"{'included' if sys.argv[3] == 'true' else 'excluded'} — {block} would block")
+order = {"Critical": 0, "High": 1}
+pk = {}
+for x in m:
+    sev = x["vulnerability"]["severity"]
+    if sev not in order:
+        continue
+    a = x["artifact"]
+    e = pk.setdefault((a["name"], a["version"]), {"sev": sev, "fix": set(), "ids": set(), "at": set()})
+    e["sev"] = min(e["sev"], sev, key=order.get)
+    e["fix"].update(x["vulnerability"].get("fix", {}).get("versions") or [])
+    e["ids"].add(x["vulnerability"]["id"])
+    e["at"].update(l["path"] for l in a.get("locations") or [])
+rows = sorted(pk.items(), key=lambda kv: (order[kv[1]["sev"]], kv[0]))
+for (name, ver), e in rows[:20]:
+    print(f"          {e['sev'].upper()}  {name}@{ver} → {' | '.join(sorted(e['fix'])) or '?'}  "
+          f"({len(e['ids'])} advisory(ies); {', '.join(sorted(e['at'])[:2])})")
+if len(rows) > 20:
+    print(f"          … and {len(rows) - 20} more package(s)")
 raise SystemExit(1 if block else 0)
 PY
     tally grype $?
@@ -344,6 +397,13 @@ except Exception as e:
 v = sum(x.get("Severity") in ("HIGH", "CRITICAL") for r in res for x in r.get("Vulnerabilities") or [])
 s = sum(len(r.get("Secrets") or []) for r in res)
 print(f"trivy   : {v} fixable HIGH/CRITICAL vulnerabilit(ies), {s} secret(s) in layers — {v + s} would block")
+rows = {f"SECRET  {x.get('RuleID')}  {r.get('Target')}:{x.get('StartLine')}" for r in res for x in r.get("Secrets") or []}
+rows = sorted(rows) + sorted({f"{x['Severity']}  {x['PkgName']}@{x['InstalledVersion']} → {x.get('FixedVersion', '?')}  ({x['VulnerabilityID']})"
+                              for r in res for x in r.get("Vulnerabilities") or [] if x.get("Severity") in ("HIGH", "CRITICAL")})
+for row in rows[:20]:
+    print(f"          {row}")
+if len(rows) > 20:
+    print(f"          … and {len(rows) - 20} more")
 raise SystemExit(1 if v + s else 0)
 PY
         tally trivy $?

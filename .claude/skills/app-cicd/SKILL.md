@@ -220,6 +220,7 @@ Fitting — edit only these places, and keep every `uses:` SHA pin and its `# vX
    request in the function's own event format, taken from the repo's handler tests; an unauthenticated
    request the app answers with its own 401 is a good one (`SMOKE_STATUS_CODE: '401'`) — it proves the
    code loads and reads its configuration. No such test to copy → leave the file out and say so.
+   The public path (function URL, CloudFront) is checked too when the environment has `SMOKE_URL`.
 4. **`deploy/static/<env>.env`** (static) — one `NAME=` line per public build variable with the
    framework's prefix (`VITE_*`, `NEXT_PUBLIC_*`, `NUXT_PUBLIC_*`, …), found in `.env.example`, in the
    framework config (`runtimeConfig.public`, `define`) **and** inline in `package.json` scripts
@@ -265,7 +266,8 @@ fix`). Accepting a risk instead is the human's call, recorded in `.grype.yaml` /
 a reason and a revisit date — never by you, silently.
 
 The baseline scans what the pull request will contain: a throwaway clone of `HEAD` plus the
-uncommitted files — including the `.grype.yaml` you just wrote; ignored files stay out. It deletes only
+uncommitted changes, deletions and renames included — and the `.grype.yaml` you just wrote; ignored
+files stay out, unless someone staged them with `git add -f`. Each scanner lists what blocks (first 20). It deletes only
 its own temp directory and its own image tag (`app-cicd-baseline:<pid>`); the vulnerability databases
 stay in `~/.cache/app-cicd-verify` (about 6 GB, first run a few minutes, later ones seconds). It runs the **kit defaults**;
 for a capability Phase 1b gave to another tool, run that tool once the same way and report its numbers
@@ -305,8 +307,8 @@ put the **real output names** you found next to each variable; anything missing 
   alarm-based rollback in the `codedeploy` module (README → *What the infra repo must have*).
 - **Function** (target `lambda`) — README → *Lambda*: Terraform must ignore the code (or its next apply
   puts the old zip back), the function's `architectures` = `ARCHITECTURE`, and preferably an alias the
-  callers use (`LAMBDA_ALIAS`) — without one, new code is live before the smoke test runs. Say which of
-  the three the infra has.
+  callers use (`LAMBDA_ALIAS`) — without one, new code is live before the smoke test runs, and the deploy
+  role also needs `lambda:ListVersionsByFunction`. Say which of the three the infra has.
 - **CodeDeploy** (target `ecs`, CODE_DEPLOY controller) — the `codedeploy` module exposes no name
   outputs: `CODEDEPLOY_APPLICATION` = the module's `app_name` input, `CODEDEPLOY_DEPLOYMENT_GROUP` =
   `<app_name>-dg`.
@@ -388,24 +390,52 @@ applied; it adds the CD side and leaves the CI files as they are unless they dri
 ## No GitHub (`--local`)
 
 For a repo that has no GitHub remote, by decision. Nothing on GitHub will run, so install no workflow,
-no `dependabot.yml` and no `CODEOWNERS`; do Phases 0, 1 and 1b (steps 1–2 only for what is used below),
-then install `.gitleaks.toml` and `.grype.yaml` and write `docs/cicd-decisions.md` with what replaces each capability:
+no `dependabot.yml` and no `CODEOWNERS` — and `git rm` those an earlier install left. Do Phases 0, 1 and
+1b; step 1 of 1b checks the pins that run here, which are the script's and the hook's, not a workflow's:
+
+```bash
+python3 -I "$SK/scripts/tool-currency.py" "$SK/scripts/verify.sh" "$KIT/../secret-scan/pre-commit"
+```
+
+Then install `.gitleaks.toml`, `.grype.yaml` and `.syft.yaml`, and write `docs/cicd-decisions.md` with what
+replaces each capability:
 
 - **The checks** — the repo's own lint/test/build commands, then
   `bash "$SK/scripts/verify.sh" --repo "$PWD" --local`: the scanners CI would run, from the same pinned
-  images, with CI's blocking policy (exit 1 = something blocks). A static client: prefix it with
-  `SYFT_JAVASCRIPT_INCLUDE_DEV_DEPENDENCIES=true`, as its App CI would.
-- **When they run** — by hand before a release. There is no push, so the pre-push hook of
-  `/secret-scan --setup` never fires; install a **pre-commit** hook that scans what is staged
-  (`.githooks/pre-commit`, executable, then `git config core.hooksPath .githooks`):
-  ```sh
-  #!/usr/bin/env sh
-  exec docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo:ro" -w /repo \
-    ghcr.io/betterleaks/betterleaks:v1.10.1 git . --pre-commit --staged --redact --no-banner --config .gitleaks.toml
+  images, with CI's blocking policy (exit 1 = something blocks, listed by name). Whether devDependencies
+  count is a decision of the repo, so it is committed, in `.syft.yaml` — `true` for a static client (its
+  bundle is built from them), `false` for a server:
+  ```yaml
+  javascript:
+    include-dev-dependencies: true
   ```
+- **When they run** — by hand before a release. There is no push, so the pre-push hook of
+  `/secret-scan --setup` never fires; install the **pre-commit** hook, which scans what is staged —
+  copied verbatim, never retyped:
+  ```bash
+  mkdir -p .githooks && cp "$KIT/../secret-scan/pre-commit" .githooks/pre-commit
+  chmod +x .githooks/pre-commit && git config core.hooksPath .githooks
+  ```
+  `core.hooksPath` is not committed: **each new clone** needs that last line again. `verify.sh --local`
+  warns when no hook is active.
 - **The deploy** — the infra repo's own script, run by a human with their own AWS identity. No OIDC role.
 - **What is lost, in writing**: no required checks, no second reviewer, and no pin moves until someone
   runs `/app-cicd --upgrade`. The decisions file names who, and by when.
+
+Stop at G3c here too, with this report in place of the Phase 5 one:
+
+```
+## /app-cicd --local — <repo>  (<server|static client>)
+
+Decisions        <kind / build commands / devDependencies count or not — each with its reason>
+Tools, currency  <capability → tool · tool-currency.py: n pins checked, flags and what was done>
+Files            <created | removed (left by an earlier install) | kept>
+Local gate       lint/test/build <result> · secrets <n> · semgrep <n blocking> · grype <n> · trivy <n>|n/a → <PASS | FAIL: what blocks, cheapest fix>
+Hook             active in this clone: <yes|no>
+Deploy           <the script, who runs it, how it rolls back>
+Lost without GitHub  <required checks · second reviewer · update PRs — and who runs --upgrade, by when>
+You run next     1) decide each blocking finding  2) commit — the hook scans it  3) deploy with the script
+```
 
 Adding a remote later: run `/app-cicd` again without the flag.
 
@@ -437,7 +467,7 @@ repos. What does remind: Dependabot in each app repo, and *Kit currency* for the
 
 Run Phases 0–3 against the current kit, Phase 1b included — an upgrade is exactly when a pinned
 tool may have gone stale, been superseded, or picked up an advisory. Update `docs/cicd-decisions.md`. For each installed file: verbatim files (`secret-scan.yml`,
-`.gitleaks.toml`) are refreshed when they drifted from the template; fitted files are re-fitted from
+`.gitleaks.toml`, `.githooks/pre-commit`) are refreshed when they drifted from the template; fitted files are re-fitted from
 the new template **carrying the repo's own choices forward** (build block, branch map, extra steps
 the team added) and shown as a diff before writing. Never drop a team's addition silently.
 

@@ -92,3 +92,29 @@ no pin at risk · OIDC module: 12 of 12 `terraform test` cases (one of them fail
 - **Example credentials in `.claude/skills/**` references** (19) are flagged by Betterleaks in a project
   that *copies* the skills instead of linking them. They are examples; that project lists them in its
   `.gitleaksignore`.
+
+## Second run, 2026-12-23 — the fixed kit with `--local`
+
+The same two repos, on kit `c1e464f`. Of F1–F35 none came back. It reported 10 new findings (numbered T1–T10
+here; the trial calls them N1–N10), and checking them turned up two more (T11, T12). The trial then found T13 in the fix for F35.
+
+| # | Holds | Change |
+|---|---|---|
+| **T11** | **high** | The pre-commit hook let secrets through on `git commit -a` and `git commit <path>`: git commits those from a temporary index, the container read the old one, "scanned 0 bytes", exit 0. The hook now passes `GIT_INDEX_FILE`; it also works in a linked worktree |
+| **T13** | **high** | `env-file-committed` took the file's whole content as the secret, so any global allowlist excused the file: a `.env.production` holding `<your-api-key>`, or just `DEBUG=false` (a built-in allowlist), passed every layer that scans content. The secret is now the first `=` or `:`. Of 14 kinds of content the old rule missed 6, the new one misses 1 (a bare token, not a dotenv file). The one-character regex the trial proposed was worse: the built-in lists excuse a single letter |
+| **T12** | medium | An ignored file staged with `git add -f .env` was missing from what `verify.sh` scans. It is scanned now |
+| T1 | yes | `git rm`-ed files and the old names of `git mv` were still scanned. The clone is now filled from the real tree |
+| T2 | yes | The hook is a kit file, `secret-scan/pre-commit`: image by digest, no network. `pre-push` too. `tool-currency.py` and *Kit currency* read both hooks and `verify.sh` |
+| T3 | yes | `--local` says which pins to check and has its own G3c report |
+| T4 | yes | Whether devDependencies count is committed in `.syft.yaml`; with no choice recorded `--local` counts them and says so (fe: 710 packages, 700 without) |
+| T5 | yes | Every scanner lists what it found (first 20), secrets in a stable order |
+| T6 | yes | `verify.sh --local` warns when no pre-commit hook is active, or it is not the kit's |
+| T7 | yes | Lambda without an alias: invoke `$LATEST` first, publish only what passed |
+| T8 | yes | Lambda without an alias: the summary names the previous version and prints commands that restore its code, checked by hash. Needs `lambda:ListVersionsByFunction` |
+| T9 | in part | `SMOKE_URL` + `SMOKE_EXPECT_STATUS` for the public path. No check of the response body: a direct invoke is answered by the function itself, so a 401 cannot come from elsewhere |
+| T10 | in part | Documented, no `force` input: production never deploys from a manual run. A `CONFIG_REVISION` variable in Terraform starts fresh instances |
+
+Checked here: `env-file-committed` on Betterleaks 1.10.1 and gitleaks 8.30.1 (staged, history, directory) and
+8.25.0 (history), no `.example`-style twin flagged · the hook in 7 commits (3 kinds of commit, worktrees, clean ones) · the Lambda deploy steps in 9
+cases against a stub AWS CLI · `verify.sh --local` on clones of both repos and a fixture · actionlint, zizmor
+(the Lambda template), shellcheck · no pin at risk. Still nothing has run on GitHub Actions or AWS.

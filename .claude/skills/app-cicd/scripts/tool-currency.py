@@ -47,6 +47,7 @@ IMAGE_REPOS = {
     "anchore/grype": "anchore/grype",
     "anchore/syft": "anchore/syft",
     "ghcr.io/opengrep/opengrep": "opengrep/opengrep",
+    "ghcr.io/aquasecurity/trivy": "aquasecurity/trivy",
 }
 USES = re.compile(r"uses:\s*([\w.-]+/[\w.-]+)(?:/[\w./-]+)?@([0-9a-f]{40}|[\w.-]+)\s*(?:#\s*(\S+))?")
 # Actions that install a tool binary: action repo -> (tool repo, input that picks the version).
@@ -183,7 +184,8 @@ def collect(paths, have_gh=False):
     files = []
     for p in paths:
         if os.path.isdir(p):
-            files += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.endswith((".yml", ".yaml"))]
+            files += [os.path.join(p, f) for f in sorted(os.listdir(p))
+                      if f.endswith((".yml", ".yaml")) or f in ("pre-commit", "pre-push")]   # git hooks pin images too
         elif os.path.isfile(p):
             files.append(p)
     found, extra = {}, {}   # extra: (kind, repo) -> set of notes that belong to that row
