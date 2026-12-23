@@ -84,7 +84,7 @@ CONFIG_ARG=""
 # A release, never `:latest`: upstream's latest lags the v1 line (it served 1.8.1, which is affected
 # by GHSA-93cv-92xc-php5 — code execution through repo-local git textconv helpers, fixed in 1.10.0)
 # and is the tag that will jump to v2. Keep in step with secret-scan.yml.
-BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"
 
 # HISTORY vs WORKING TREE. The git-mode scanners read COMMITTED HISTORY, which is the
 # right target for a push — except in the one case where it silently is not:
@@ -159,7 +159,7 @@ case "$SCANNER" in
   "betterleaks (docker)")
     # -u matches host ownership so git inside the container doesn't reject the mounted repo
     # ("dubious ownership"); the repo is mounted at /repo and .gitleaks.toml resolves there.
-    run_scan() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact ${CONFIG_ARG}; } ;;
+    run_scan() { docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact ${CONFIG_ARG}; } ;;
   *)
     echo "❌ secret-scan: no usable scanner (betterleaks >= 1.10.0 or gitleaks >= 8.25.0 binary, or the Docker image)."
     echo "   Install a binary, OR pull the image:  docker pull $BL_IMG"

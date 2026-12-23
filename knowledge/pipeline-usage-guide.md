@@ -96,7 +96,7 @@ some loudly (terraform, scanners), some **silently** (MCP servers just don't sta
 | `molecule` (optional) | Stage 3b role testing in a container | same bootstrap script; needs `docker` |
 | `tflint` `checkov` `trivy` | Stage 3 local IaC gate — a missing one is a **FAIL** at G3, not a skip | see [`security-scans-cli.md`](security-scans-cli.md) §0 |
 | `gh` (GitHub CLI) + `jq` | Stage 3c: the GitHub setup commands `/app-cicd` prints (environments, variables, secrets, rulesets). Whoever runs them needs **admin** on the app repo — often not the person with Terraform state access (Step 3c.4) | [cli.github.com](https://cli.github.com/), then `gh auth login`; `jq` from the distro |
-| `betterleaks` (or `gitleaks`) | Stage 6 secret scan (hard-fails at G6 if none) | `brew install betterleaks` / binary / `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1` |
+| `betterleaks` (or `gitleaks`) | Stage 6 secret scan (hard-fails at G6 if none) | `brew install betterleaks` / binary / `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3` |
 | `drawio` (desktop CLI) | Stage 5 auto-exports `infra.png` from the diagram; without it Stage 5 falls back to manual export + a Mermaid mirror | deb/AppImage from [drawio-desktop releases](https://github.com/jgraph/drawio-desktop/releases); headless machines also need `xvfb` (`apt install xvfb`) |
 | `python3` | Stage 2 `/init-project` builds `.mcp.json` with it (hard-fails Phase 5 if absent); Stage 5 diagram validator `validate-drawio.py` (stencil catalog + geometry lint; uses `defusedxml` if present) | preinstalled on most distros; else `apt install python3` |
 | `openssl` | `scripts/mint-certs.sh` for **mTLS projects** (self-signed CA + client/server leaves) | preinstalled on Linux/macOS; else `apt install openssl` |
@@ -1271,7 +1271,7 @@ Claude **STOPS**. Your job:
 
 Writes `.gitleaks.toml`, a tracked `.githooks/pre-push` (via `git config core.hooksPath .githooks`),
 and `.github/workflows/secret-scan.yml`. Install the scanner once — **Betterleaks** preferred
-(`brew install betterleaks`, or `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1`), **Gitleaks**
+(`brew install betterleaks`, or `docker pull ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3`), **Gitleaks**
 as the easy single-binary fallback on plain Linux. Prefer to set it up by hand? Copy from
 [`templates/secret-scan/`](templates/secret-scan/README.md).
 
@@ -1288,7 +1288,7 @@ each time. There are four ways to run it (the first two need no AI, no typing):
    betterleaks git . --redact --config .gitleaks.toml      # or: gitleaks detect --no-banner --redact --config .gitleaks.toml
    # Docker-only install (no binary on PATH):
    docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-     ghcr.io/betterleaks/betterleaks:v1.10.1 git . --redact --config .gitleaks.toml
+     ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 git . --redact --config .gitleaks.toml
    ```
    `git .` scans committed history; swap for `dir .` to also catch **uncommitted** files (useful in a
    mostly-unstaged repo). Exit 0 = clean; non-zero = potential secret(s), value redacted.

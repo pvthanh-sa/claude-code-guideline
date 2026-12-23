@@ -39,6 +39,15 @@ mkdir -p /path/to/repo/.github/workflows
 cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 ```
 
+**A repo with no remote** never pushes, so `pre-push` never fires. It takes `pre-commit` instead, which
+scans what is being committed — `git commit -a` and `git commit <path>` included — with the Docker image:
+
+```bash
+cp pre-commit /path/to/repo/.githooks/pre-commit && chmod +x /path/to/repo/.githooks/pre-commit
+```
+
+Either hook needs `core.hooksPath` set in **every clone**; git does not copy that setting.
+
 ## Install the scanner
 
 **Betterleaks (preferred)** — by the original Gitleaks author, MIT, drop-in: reads `.gitleaks.toml`
@@ -46,7 +55,7 @@ cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 
 ```bash
 brew install betterleaks                              # macOS / Linuxbrew
-docker pull ghcr.io/betterleaks/betterleaks:v1.10.1    # any Docker host
+docker pull ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3    # any Docker host
 sudo dnf install betterleaks                          # Fedora
 # from source (needs Go): git clone https://github.com/betterleaks/betterleaks && cd betterleaks && make build
 ```
@@ -82,7 +91,7 @@ betterleaks git . --redact --config .gitleaks.toml             # native betterle
 gitleaks detect --no-banner --redact --config .gitleaks.toml   # gitleaks (betterleaks also accepts this for compat)
 # Docker-only (no binary): -u matches host ownership so git won't reject the mounted repo
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-  ghcr.io/betterleaks/betterleaks:v1.10.1 git . --redact --config .gitleaks.toml
+  ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 git . --redact --config .gitleaks.toml
 ```
 
 ## Optional Layer — GitHub push protection (native)

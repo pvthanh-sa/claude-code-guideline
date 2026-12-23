@@ -67,7 +67,7 @@ git config core.hooksPath .githooks
 Then check a scanner is available (PATH binary **or** the Docker image, since the hook supports both)
 and tell the user how to install one if not:
 ```bash
-BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook and secret-scan.yml
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"   # same release as the hook and secret-scan.yml
 # A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
 bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
 # A gitleaks binary counts from 8.25.0 within v8 (.gitleaks.toml uses [[allowlists]], which older gitleaks ignores) — same rule as the hook.
@@ -85,7 +85,7 @@ gitleaks just because it has a one-line binary install). Betterleaks is preferre
 Gitleaks author, MIT, drop-in (reads the same `.gitleaks.toml`):
 
 ```bash
-# Betterleaks (preferred): brew install betterleaks   |   docker pull ghcr.io/betterleaks/betterleaks:v1.10.1
+# Betterleaks (preferred): brew install betterleaks   |   docker pull ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3
 #                          sudo dnf install betterleaks (Fedora)   |   build from source (needs Go)
 # Gitleaks (fallback, easiest on plain Linux): brew install gitleaks, or download the static
 #   binary for the OS/arch from github.com/gitleaks/gitleaks/releases
@@ -125,7 +125,7 @@ Pick the scanner (Betterleaks preferred). Use each tool's native invocation — 
 
 ```bash
 CFG=""; [ -f .gitleaks.toml ] && CFG="--config .gitleaks.toml"
-BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"   # same release as the hook and secret-scan.yml
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"   # same release as the hook and secret-scan.yml
 # A repo with no commits has no history to scan. `git .` / `detect` then examines ZERO BYTES
 # and prints "no leaks found" -- a green gate that looked at nothing. Scan the tree instead.
 if git rev-parse --verify HEAD >/dev/null 2>&1; then MODE=git; else MODE=dir; echo "note: no commits yet — scanning the working tree"; fi

@@ -73,15 +73,21 @@ path = '''(^|/)(\.vault_pass(\.txt)?|\.env|backend-[^/.]+\.hcl|\.mcp\.json|crede
 
 # `.env.local`, `.env.production`, … are the same file under another name: Vite, Next and dotenv load
 # them all. A rule of its own because its twins (`.env.example`) differ only in the last part, and that
-# takes an allowlist — which both tools ignore on a rule that has only a `path`. Hence the `regex` that
-# matches any content (one finding per file), and the `rules.allowlists` form: gitleaks does not apply
-# a top-level allowlist with `targetRules` to a rule defined in this file.
+# takes an allowlist — which both tools ignore on a rule that has only a `path`. Hence a `regex` (one
+# finding per file), and the `rules.allowlists` form: gitleaks does not apply a top-level allowlist with
+# `targetRules` to a rule defined in this file.
+# The "secret" is only the first `=` or `:`, on purpose. Global allowlists are matched against it, the
+# scanners' built-in ones included: were it the content, one `DEBUG=false` or `<your-api-key>` would
+# excuse the whole file, and a single letter is excused too. Do not widen it.
+# Not caught: a file with neither character (a bare token), which is not a dotenv file; the hook's path
+# guard does catch it.
 # A real value inside a twin is still reported, by the content rules.
 [[rules]]
 id = "env-file-committed"
 description = "A .env.<mode> file was committed"
 path = '''(^|/)\.env\.[^/]+$'''
-regex = '''(?s)\A.+'''
+regex = '''\A[^=:]*([=:])'''
+secretGroup = 1
   [[rules.allowlists]]
   description = "Committed twins that document the names, not the values"
   paths = ['''\.(example(\.[^/]+)?|sample|template|dist)$''']

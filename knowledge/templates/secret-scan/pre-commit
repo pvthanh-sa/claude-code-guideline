@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+# Secret-scan pre-commit gate: blocks a commit whose staged changes hold a secret. For a repo with no
+# remote (/app-cicd --local), where the pre-push hook never fires. Installed as .githooks/pre-commit,
+# executable, with `git config core.hooksPath .githooks` — once per clone, git does not copy that setting.
+# Bypass (you own the risk): git commit --no-verify
+set -eu
+
+# The image secret-scan.yml and verify.sh run, by digest: this runs on every commit and reads the repo.
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"
+
+# git runs a hook from the root of the work tree and names the index being committed in GIT_INDEX_FILE.
+# For `git commit -a` and `git commit <path>` that is a temporary index, not .git/index: without it the
+# scanner reads the old index, finds 0 bytes and lets the secret through. Everything is mounted at its
+# own path, read-only, so that index and the git directory of a linked worktree resolve in the container.
+gitdir=$(git rev-parse --path-format=absolute --git-common-dir)
+index=${GIT_INDEX_FILE:-$(git rev-parse --path-format=absolute --git-path index)}
+case "$index" in /*) ;; *) index="$PWD/$index" ;; esac
+
+config=""
+[ -f .gitleaks.toml ] && config="--config .gitleaks.toml"
+# shellcheck disable=SC2086  # $config is two words on purpose
+if docker run --rm --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e GIT_INDEX_FILE="$index" \
+     -v "$gitdir:$gitdir:ro" -v "$PWD:$PWD:ro" -w "$PWD" "$BL_IMG" git . --pre-commit --staged --redact --no-banner $config; then
+  exit 0
+fi
+echo "secret-scan: a secret is staged, or the scan could not run (see above) — COMMIT BLOCKED." >&2
+echo "  Real: remove it from the change. False positive: its fingerprint in .gitleaksignore." >&2
+exit 1
