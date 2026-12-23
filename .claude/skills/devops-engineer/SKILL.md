@@ -85,7 +85,7 @@ Provide: CI/CD pipeline config, Dockerfile, K8s/Terraform files, deployment veri
 For a server or client repo, do not hand-write the pipeline: `/app-cicd` (Stage 3c) installs and fits
 `knowledge/templates/app-cicd/` — App CI (build/test, SAST, dependency scan, Dockerfile lint → image
 scan, workflow audit; the tool for each is chosen per repo, defaults in the kit README → *Tool choices*)
-and one CD workflow (ECS, GitOps via the cluster's existing Argo CD or Flux, or S3 + CloudFront). Use this skill
+and one CD workflow (ECS, GitOps via the cluster's existing Argo CD or Flux, S3 + CloudFront, or Lambda). Use this skill
 to extend it or for what the kit does not cover.
 
 ### Minimal GitHub Actions Example

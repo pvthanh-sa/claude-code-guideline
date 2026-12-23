@@ -12,7 +12,8 @@ What each layer sees:
 | Check | pre-push hook | CI |
 |---|---|---|
 | Secret **content** in history (rules + `db-uri-inline-password`) | ✓ | ✓ |
-| A **credential file** committed — `.vault_pass`, `.env`, `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example` twins are not matched | ✓ (files tracked at push time) | ✓ (rule `credential-file-committed`, every commit that added or changed one) |
+| A **credential file** committed — `.vault_pass`, `.env` and every `.env.<mode>` (`.env.local`, `.env.production`), `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example`/`.sample`/`.template`/`.dist` twins are not matched | ✓ (files tracked at push time) | ✓ (every commit that added or changed one: rules `credential-file-committed` and `env-file-committed` for text; the *Binary credential files* step for binary ones, which the scanner skips) |
+| A secret added by a **merge commit** itself (typed while resolving a conflict) | ✓ (git 2.35 or later) | ✓ |
 | A leak on a branch other than the one being pushed | — | weekly scan |
 | A key name in `deploy/ecs/<env>.secrets` (`DB_PASSWORD=db_password`, written by `/app-cicd`) | not reported — allowlisted for that path and a lowercase `snake_case` key only; a real value there is reported | same |
 
@@ -39,6 +40,16 @@ mkdir -p /path/to/repo/.github/workflows
 cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 ```
 
+**A repo with no remote** never pushes, so `pre-push` never fires. It takes `pre-commit` instead, which
+refuses a staged credential file by name, then scans what is being committed — `git commit -a` and
+`git commit <path>` included — with the Docker image:
+
+```bash
+cp pre-commit /path/to/repo/.githooks/pre-commit && chmod +x /path/to/repo/.githooks/pre-commit
+```
+
+Either hook needs `core.hooksPath` set in **every clone**; git does not copy that setting.
+
 ## Install the scanner
 
 **Betterleaks (preferred)** — by the original Gitleaks author, MIT, drop-in: reads `.gitleaks.toml`
@@ -46,7 +57,7 @@ cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 
 ```bash
 brew install betterleaks                              # macOS / Linuxbrew
-docker pull ghcr.io/betterleaks/betterleaks:v1.10.1    # any Docker host
+docker pull ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3    # any Docker host
 sudo dnf install betterleaks                          # Fedora
 # from source (needs Go): git clone https://github.com/betterleaks/betterleaks && cd betterleaks && make build
 ```
@@ -82,7 +93,7 @@ betterleaks git . --redact --config .gitleaks.toml             # native betterle
 gitleaks detect --no-banner --redact --config .gitleaks.toml   # gitleaks (betterleaks also accepts this for compat)
 # Docker-only (no binary): -u matches host ownership so git won't reject the mounted repo
 docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo \
-  ghcr.io/betterleaks/betterleaks:v1.10.1 git . --redact --config .gitleaks.toml
+  ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 git . --redact --config .gitleaks.toml
 ```
 
 ## Optional Layer — GitHub push protection (native)
@@ -92,6 +103,15 @@ repo settings → *Code security and analysis* (free for public repos; GitHub Ad
 private/org). It rejects pushes containing recognised secret patterns.
 
 ## Notes
+
+- **A front end that commits `.env.production`** (Vite and Next.js allow it for public values) is
+  blocked on purpose: nothing in the file's name says its values are public. With `/app-cicd` that
+  configuration lives in `deploy/static/<env>.env`, where the build accepts only names with a public
+  prefix. To keep the file anyway, add that one path to the `[[rules.allowlists]]` of
+  `env-file-committed` in `.gitleaks.toml` and to the twins line of the hook, with the reason.
+- **A binary credential file kept on purpose** (a test keystore): CI prints one line per commit and file;
+  put it in `.gitleaksignore`. The pre-commit hook takes the same line without the commit
+  (`test/fixtures/dev.p12:credential-file-committed:0`).
 
 - Bypass the local hook only when you're certain it's a false positive: `git push --no-verify`.
 - Real leak? **Rotate the credential immediately** — removing it from code is not enough.

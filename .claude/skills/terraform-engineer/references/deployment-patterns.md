@@ -195,7 +195,7 @@ module "github_deploy_api" {
   app_name             = local.app_name
   github_org           = "<org>"
   github_repositories  = ["<repo>"]
-  subject_claims       = ["repo:<org>/<repo>:environment:${local.github_environment}"]
+  subject_claims       = ["<sub prefix>:environment:${local.github_environment}"] # gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
   tags                 = local.tags
 }
 

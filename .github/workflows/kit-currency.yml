@@ -21,6 +21,7 @@ on:
     paths:
       - 'knowledge/templates/**'
       - '.claude/skills/app-cicd/scripts/tool-currency.py'
+      - '.claude/skills/app-cicd/scripts/verify.sh'
       - '.github/workflows/kit-currency.yml'
 
 permissions: {}
@@ -53,6 +54,7 @@ jobs:
             knowledge/templates/iac-scan \
             knowledge/templates/ansible \
             knowledge/templates/claude-review/workflows \
+            .claude/skills/app-cicd/scripts/verify.sh \
             .github/workflows > "$out" || rc=$?
           cat "$out"
           {

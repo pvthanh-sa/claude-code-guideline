@@ -1,0 +1,449 @@
+# App CD — zip-packaged function → AWS Lambda: the CODE of one existing function, nothing else.
+# Installed by /app-cicd (Stage 3c, --target lambda). Kit and rationale: knowledge/templates/app-cicd/README.md
+#
+#   setup    which environment this run deploys to (branch / release tag / manual) and, for
+#            production, that the tagged commit is merged and passed CI. No credentials.
+#   build    the repo's build → one zip, checked and scanned. No cloud credentials and no id-token:
+#            every dependency's install scripts run here, so there is nothing to steal.
+#   deploy   ONE job behind the GitHub Environment, running only the AWS CLI on the checked zip:
+#            check the function → upload the code, by hash → publish a version → invoke that version
+#            → move the alias → check the public URL → record the release
+#
+# Two jobs, like the static front end and for the same reason: `npm ci` runs every dependency's install
+# scripts, and in a job with `id-token: write` any of them could mint the production OIDC token.
+#
+# With an alias (variable LAMBDA_ALIAS — the callers use that alias) a release is atomic: the new
+# version is invoked BEFORE the alias moves, a failing one never gets traffic, and rollback is moving
+# the alias back. Without one the callers run $LATEST: new code is live the moment it is uploaded, and
+# the smoke test can only report. The version is then published AFTER the smoke test, so every published
+# version is one that passed — the list to roll back from. Prefer the alias; it is a Terraform change
+# (README → Lambda).
+#
+# Terraform owns the function: role, memory, timeout, environment variables, triggers. This workflow
+# never touches them, and Terraform must ignore the code (README → Lambda), or its next apply puts the
+# old zip back.
+#
+# Not for a container-image function: build, scan and push it like app-cd-ecs.yml's release job, then
+# `update-function-code --image-uri <repo>@<digest>`.
+name: App CD (lambda)
+
+on:
+  push:
+    branches: [develop, staging]
+    tags: ['v*']                   # → production; `setup` admits only vMAJOR.MINOR.PATCH[-suffix]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Non-production environment to deploy the selected ref to
+        type: choice
+        options: [develop, staging]
+
+permissions: {}
+
+# Per ref: a newer push replaces a run still QUEUED, but never cancels one that is running. The
+# deploy job additionally serialises everything that targets the same environment.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ARCHITECTURE: x86_64             # /app-cicd: the function's architecture — x86_64 | arm64
+  SMOKE_STATUS_CODE: '200'         # /app-cicd: the `statusCode` the smoke event must return; '' for a handler
+                                   # that is not HTTP (then only "it returned without an error" is checked)
+
+jobs:
+  setup:
+    name: setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 35          # the production check may wait for App CI on the tagged commit
+    permissions:
+      contents: read             # compare the tagged commit with the release branch
+      actions: read              # find the required workflows' runs for that commit
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+    steps:
+      - name: Map the trigger to an environment
+        id: env
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_ENV: ${{ github.event.inputs.environment }}
+        run: |
+          set -euo pipefail
+          case "$EVENT:$GITHUB_REF" in
+            push:refs/tags/v*)        env=production ;;
+            push:refs/heads/staging)  env=staging ;;
+            push:refs/heads/develop)  env=develop ;;
+            workflow_dispatch:*)      env="$INPUT_ENV" ;;
+            *) echo "::error::no environment is mapped to $EVENT on $GITHUB_REF"; exit 1 ;;
+          esac
+          if [ "$EVENT" = workflow_dispatch ] && [ "$env" = production ]; then
+            echo "::error::production deploys come from a release tag, never from a manual run"; exit 1
+          fi
+          # The trigger's `v*` glob also matches `vendor-fix` or `v2-test`: only a release tag ships.
+          if [ "$env" = production ] && ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not a release tag (vMAJOR.MINOR.PATCH[-suffix]) — nothing deployed"; exit 1
+          fi
+          echo "environment=$env" >> "$GITHUB_OUTPUT"
+
+      # Stops a MISTAKE: a tag on an unmerged branch or on a commit whose CI is red never ships. It does
+      # not stop a person: a tag run uses the workflow file of the tagged commit, so whoever may create
+      # `v*` can tag a commit where this step is gone. What stops that is repository settings, both
+      # required before the production role exists (README → GitHub setup, steps 1 and 4): a tag ruleset
+      # on who creates `v*`, and a production environment that admits only `v*` tags.
+      - name: Production — the tagged commit is merged and passed CI
+        if: steps.env.outputs.environment == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BRANCH: ${{ github.event.repository.default_branch }}   # /app-cicd: the branch releases are tagged from
+          REQUIRED_WORKFLOWS: app-ci.yml secret-scan.yml                   # /app-cicd: the workflows behind the required checks
+        run: |
+          set -euo pipefail
+          # compare <branch>...<commit>: "behind" or "identical" = the commit is already on the branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RELEASE_BRANCH...$GITHUB_SHA" --jq .status)
+          case "$status" in
+            identical|behind) echo "$GITHUB_SHA is on $RELEASE_BRANCH" ;;
+            *) echo "::error::$GITHUB_SHA is not on $RELEASE_BRANCH (compare: $status) — tag a merged commit"; exit 1 ;;
+          esac
+          for wf in $REQUIRED_WORKFLOWS; do
+            # The newest run of a PUSH to the release branch — not a pull request's run, not another
+            # branch's, not an older success a later run overturned. The tag usually arrives seconds
+            # after the merge: wait for that run (up to 30 min), but never accept a missing, cancelled
+            # or failed one.
+            for i in $(seq 1 60); do
+              run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs" \
+                      -f head_sha="$GITHUB_SHA" -f event=push -f branch="$RELEASE_BRANCH" -F per_page=50 \
+                      --jq '.workflow_runs | sort_by(.run_number) | last // {} | "\(.status // "none") \(.conclusion // "-")"')
+              case "$run" in
+                'completed success') echo "$wf passed for $GITHUB_SHA on $RELEASE_BRANCH"; continue 2 ;;
+                completed\ *) echo "::error::the last $wf run for $GITHUB_SHA on $RELEASE_BRANCH ended '${run#* }' — production ships only commits that passed it"; exit 1 ;;
+                none\ *) [ "$i" -le 10 ] || { echo "::error::$wf never ran for a push of $GITHUB_SHA to $RELEASE_BRANCH — is that branch in its on.push.branches, and is this the merge commit?"; exit 1; } ;;
+              esac
+              sleep 30
+            done
+            echo "::error::$wf is still running for $GITHUB_SHA after 30 minutes"; exit 1
+          done
+
+  build:
+    name: build (${{ needs.setup.outputs.environment }})
+    needs: setup
+    runs-on: ubuntu-latest         # /app-cicd: ubuntu-24.04-arm when an arm64 zip carries native modules
+    timeout-minutes: 20
+    permissions:
+      contents: read               # nothing else: no id-token, no environment, no secrets
+    env:
+      PACKAGE: dist/lambda.zip     # /app-cicd: the zip the build block leaves here
+      SMOKE_EVENT: deploy/lambda/smoke-event.json   # a READ-ONLY request in the function's event format
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # >>> app-cicd:build — /app-cicd replaces this block with the repo's own build. It must leave ONE zip
+      # at $PACKAGE holding production dependencies only, built for $ARCHITECTURE.
+      # No dependency cache in a release build: a cache any branch run could have written must not
+      # end up inside what ships. An exact runtime version: .nvmrc, or `engines` when it is exact.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci
+      - name: Build and package
+        run: npm run package
+      # <<< app-cicd:build
+
+      - name: Check the package
+        id: pack
+        env:
+          OUT: ${{ runner.temp }}/package
+          UNPACKED: ${{ runner.temp }}/unpacked
+        run: |
+          set -euo pipefail
+          [ -s "$PACKAGE" ] || { echo "::error::$PACKAGE not found — set PACKAGE to the zip the build writes"; exit 1; }
+          mkdir -p "$OUT" "$UNPACKED"
+          unzip -q "$PACKAGE" -d "$UNPACKED"
+          zipped=$(stat -c %s "$PACKAGE"); unzipped=$(du -sb "$UNPACKED" | cut -f1)
+          # Lambda's own limits. A direct upload stops at 50 MB; a larger zip has to go through S3.
+          [ "$zipped" -le 52428800 ] || { echo "::error::the zip is $zipped bytes, over the 50 MB direct-upload limit — trim it, or deploy it from S3 (README → Lambda)"; exit 1; }
+          [ "$unzipped" -le 262144000 ] || { echo "::error::unzipped it is $unzipped bytes, over Lambda's 250 MB limit"; exit 1; }
+          # Native modules built for the other architecture fail at the first call, not at the upload. A
+          # package may ship prebuilds for several: at least one must be for this function.
+          case "$ARCHITECTURE" in arm64) elf=aarch64 ;; x86_64) elf=x86-64 ;; *) echo "::error::ARCHITECTURE must be x86_64 or arm64"; exit 1 ;; esac
+          native=$(find "$UNPACKED" -type f \( -name '*.node' -o -name '*.so' -o -name '*.so.*' \) -exec file -b {} + | grep '^ELF' || true)
+          if [ -n "$native" ] && ! grep -q "$elf" <<<"$native"; then
+            echo "::error::the zip has native modules, none of them for $ARCHITECTURE — build on a runner of that architecture, or install for it (npm ci --cpu/--os)"; exit 1
+          fi
+          cp "$PACKAGE" "$OUT/lambda.zip"
+          if [ -f "$SMOKE_EVENT" ]; then
+            jq -e . "$SMOKE_EVENT" >/dev/null || { echo "::error file=$SMOKE_EVENT::not valid JSON"; exit 1; }
+            cp "$SMOKE_EVENT" "$OUT/smoke-event.json"
+          fi
+          sum=$(sha256sum "$OUT/lambda.zip" | cut -d' ' -f1)
+          echo "sha256=$sum" >> "$GITHUB_OUTPUT"
+          echo "$zipped bytes ($unzipped unzipped), sha256 $sum"
+
+      # The repo's secret scan (secret-scan.yml) cannot see what only exists in the package: a .env the
+      # packer swept in, a value the bundler inlined. Same scanner, same .gitleaks.toml.
+      - name: Scan the package for secrets (Betterleaks)
+        env:
+          UNPACKED: ${{ runner.temp }}/unpacked
+        run: |
+          set -euo pipefail
+          cfg=(); [ -f .gitleaks.toml ] && cfg=(--config /repo/.gitleaks.toml)
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/repo:ro" -v "$UNPACKED:/package:ro" -w /repo \
+            ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3 \
+            dir /package --redact --no-banner -v "${cfg[@]}" \
+            || { echo "::error::a secret is in the package — read it from Secrets Manager or SSM at run time instead (and rotate it). A false positive: its fingerprint in .gitleaksignore"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lambda-${{ needs.setup.outputs.environment }}-${{ github.sha }}
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+          retention-days: 30         # re-running `deploy` reuses it
+
+  deploy:
+    name: deploy (${{ needs.setup.outputs.environment }})
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ needs.setup.outputs.environment }}
+    concurrency:
+      group: deploy-${{ github.workflow }}-${{ needs.setup.outputs.environment }}   # per workflow: a second CD workflow in the repo never replaces this one's pending deploy
+      cancel-in-progress: false
+    permissions:
+      id-token: write              # OIDC → AWS; this job runs no code from the repo or its dependencies
+    env:
+      ENVIRONMENT: ${{ needs.setup.outputs.environment }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      LAMBDA_FUNCTION_NAME: ${{ vars.LAMBDA_FUNCTION_NAME }}
+      LAMBDA_ALIAS: ${{ vars.LAMBDA_ALIAS }}   # optional — empty: the callers run $LATEST
+    steps:
+      - name: Check the environment is configured
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          AWS_DEPLOY_ROLE_NAME: ${{ vars.AWS_DEPLOY_ROLE_NAME }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for v in AWS_ACCOUNT_ID AWS_DEPLOY_ROLE_NAME AWS_REGION LAMBDA_FUNCTION_NAME; do
+            [ -n "${!v:-}" ] || missing+=("$v")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::GitHub Environment '$ENVIRONMENT' is missing: ${missing[*]} (README → Terraform → GitHub Environment)"
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lambda-${{ needs.setup.outputs.environment }}-${{ github.sha }}
+          path: ${{ runner.temp }}/package
+
+      - name: Verify the package
+        env:
+          EXPECTED: ${{ needs.build.outputs.sha256 }}
+          ZIP: ${{ runner.temp }}/package/lambda.zip
+        run: |
+          set -euo pipefail
+          [ -n "$EXPECTED" ] || { echo "::error::the build job reported no checksum"; exit 1; }
+          echo "$EXPECTED  $ZIP" | sha256sum -c -
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/${{ vars.AWS_DEPLOY_ROLE_NAME }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # By hash: Lambda reports CodeSha256 = base64(SHA-256 of the zip), so every step below can check
+      # that the function holds exactly the bytes the build job produced.
+      - name: Upload the code
+        id: upload
+        env:
+          ZIP: ${{ runner.temp }}/package/lambda.zip
+        run: |
+          set -euo pipefail
+          want=$(openssl dgst -sha256 -binary "$ZIP" | base64 -w0)
+          echo "want=$want" >> "$GITHUB_OUTPUT"
+          IFS=$'\t' read -r type arch before < <(aws lambda get-function-configuration --function-name "$LAMBDA_FUNCTION_NAME" \
+                                                   --query '[PackageType, Architectures[0], CodeSha256]' --output text)
+          [ "$type" = Zip ] || { echo "::error::$LAMBDA_FUNCTION_NAME is packaged as '$type'; this workflow ships zip packages"; exit 1; }
+          [ "$arch" = "$ARCHITECTURE" ] || { echo "::error::$LAMBDA_FUNCTION_NAME runs on $arch, this package is built for $ARCHITECTURE — set ARCHITECTURE to match"; exit 1; }
+          # What to go back to, read before anything changes. With an alias: the version it points to.
+          # Without: the version holding the code that is live now, else the newest one with other code.
+          if [ -n "$LAMBDA_ALIAS" ]; then
+            previous=$(aws lambda get-alias --function-name "$LAMBDA_FUNCTION_NAME" --name "$LAMBDA_ALIAS" --query FunctionVersion --output text)
+          else
+            IFS=$'\t' read -r previous previous_sha < <(aws lambda list-versions-by-function --function-name "$LAMBDA_FUNCTION_NAME" --output json \
+              | jq -r --arg live "$before" --arg want "$want" '
+                  [.Versions[] | select(.Version != "$LATEST" and .CodeSha256 != $want)] | sort_by(.Version | tonumber)
+                  | (map(select(.CodeSha256 == $live)) | last) // last // {} | [.Version // "none", .CodeSha256 // "none"] | @tsv') || true
+            [ -n "${previous:-}" ] || { echo "::error::could not list the versions of $LAMBDA_FUNCTION_NAME (the deploy role needs lambda:ListVersionsByFunction) — nothing was changed"; exit 1; }
+            echo "previous_sha=$previous_sha" >> "$GITHUB_OUTPUT"
+          fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          if [ "$before" = "$want" ]; then
+            echo "$LAMBDA_FUNCTION_NAME already holds this package — not uploaded again"
+          else
+            aws lambda update-function-code --function-name "$LAMBDA_FUNCTION_NAME" --architectures "$ARCHITECTURE" \
+              --zip-file "fileb://$ZIP" --query LastUpdateStatus --output text
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
+            aws lambda wait function-updated-v2 --function-name "$LAMBDA_FUNCTION_NAME"
+          fi
+
+      # The order depends on the alias. With one: publish, then invoke the version nobody calls yet.
+      # Without: invoke $LATEST, which is what the callers run, and publish only what passed.
+      # The CLI exits 0 when the function itself fails: the answer is in FunctionError. The response body
+      # and the error message are not printed — they can hold data; the function's log group has them.
+      - name: Publish a version and invoke it (smoke test)
+        id: publish
+        env:
+          WANT: ${{ steps.upload.outputs.want }}
+          RUN: ${{ github.run_id }}
+          EVENT_FILE: ${{ runner.temp }}/package/smoke-event.json
+          RESPONSE: ${{ runner.temp }}/response.json
+        run: |
+          set -euo pipefail
+          publish() {
+            # Refused by Lambda when the code is no longer the one uploaded above (someone else deployed).
+            version=$(aws lambda publish-version --function-name "$LAMBDA_FUNCTION_NAME" --code-sha256 "$WANT" \
+                        --description "${GITHUB_SHA:0:12} $GITHUB_REF_NAME run $RUN" --query Version --output text)
+            [[ "$version" =~ ^[0-9]+$ ]] || { echo "::error::publish-version returned '$version'"; exit 1; }
+            aws lambda wait published-version-active --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$version"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "$LAMBDA_FUNCTION_NAME version $version = CodeSha256 $WANT"
+          }
+          smoke() {  # smoke <qualifier> <what a failure means>
+            local meta code
+            if [ ! -f "$EVENT_FILE" ]; then
+              echo "::warning::no deploy/lambda/smoke-event.json — $1 was not invoked"; return 0
+            fi
+            meta=$(aws lambda invoke --function-name "$LAMBDA_FUNCTION_NAME" --qualifier "$1" \
+                     --payload "fileb://$EVENT_FILE" --output json "$RESPONSE")
+            if [ -n "$(jq -r '.FunctionError // empty' <<<"$meta")" ]; then
+              echo "::error::$1 failed: $(jq -r '.errorType // "unknown error"' "$RESPONSE") — see its log group; $2"; exit 1
+            fi
+            if [ -n "$SMOKE_STATUS_CODE" ]; then
+              code=$(jq -r 'if type == "object" then .statusCode // "none" else "none" end' "$RESPONSE")
+              [ "$code" = "$SMOKE_STATUS_CODE" ] || { echo "::error::$1 answered statusCode $code, expected $SMOKE_STATUS_CODE; $2"; exit 1; }
+            fi
+            echo "$1 answered as expected"
+          }
+          if [ -n "$LAMBDA_ALIAS" ]; then
+            publish
+            smoke "$version" "the alias was not moved, no traffic reaches it"
+          else
+            smoke "\$LATEST" "it IS LIVE (no alias) and was not published as a version — roll back as the summary says"
+            publish
+          fi
+
+      - name: Move the alias to the new version
+        id: shift
+        if: env.LAMBDA_ALIAS != ''
+        env:
+          VERSION: ${{ steps.publish.outputs.version }}
+        run: |
+          set -euo pipefail
+          # The empty routing config ends any weighted shift left on the alias: all traffic to this version.
+          aws lambda update-alias --function-name "$LAMBDA_FUNCTION_NAME" --name "$LAMBDA_ALIAS" \
+            --function-version "$VERSION" --routing-config 'AdditionalVersionWeights={}' --query FunctionVersion --output text
+
+      # The path the callers take — function URL or API Gateway, CloudFront, its origin access — which a
+      # direct invoke does not touch. Optional: variable SMOKE_URL, and SMOKE_EXPECT_STATUS for an endpoint
+      # that answers something else without credentials (401). It runs after the release: it reports.
+      - name: Check the public URL
+        if: vars.SMOKE_URL != ''
+        env:
+          SMOKE_URL: ${{ vars.SMOKE_URL }}
+          EXPECT_STATUS: ${{ vars.SMOKE_EXPECT_STATUS || '200' }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$SMOKE_URL") || code=000
+            if [ "$code" = "$EXPECT_STATUS" ]; then echo "$SMOKE_URL → $code, as expected"; exit 0; fi
+            echo "attempt $i: $SMOKE_URL → $code, expected $EXPECT_STATUS"; [ "$i" = 6 ] || sleep 10
+          done
+          echo "::error::$SMOKE_URL answered $code, expected $EXPECT_STATUS — the new code is live; roll back as the summary says"; exit 1
+
+      - name: Deployment summary
+        if: always()
+        env:
+          VERSION: ${{ steps.publish.outputs.version }}
+          PREVIOUS: ${{ steps.upload.outputs.previous }}
+          PREVIOUS_SHA: ${{ steps.upload.outputs.previous_sha }}
+          UPLOADED: ${{ steps.upload.outputs.uploaded }}
+          SHIFTED: ${{ steps.shift.outcome }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "## Deployment → \`$ENVIRONMENT\` — $STATUS"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$GITHUB_SHA\` |"
+            echo "| Function | \`$LAMBDA_FUNCTION_NAME\` |"
+            echo "| Version | \`${VERSION:-not published}\` |"
+            echo "| Before this run | version \`${PREVIOUS:-unknown}\` |"
+            echo "| Alias | \`${LAMBDA_ALIAS:-none — callers run \$LATEST}\` |"
+            echo "| Package sha256 | \`$SHA256\` |"
+            echo
+            echo "### Rollback"
+            echo
+            if [ -n "$LAMBDA_ALIAS" ] && [ "$SHIFTED" != success ]; then
+              echo "Nothing to roll back: \`$LAMBDA_ALIAS\` still points to version \`${PREVIOUS:-unchanged}\`."
+            elif [ "$PREVIOUS" = "\$LATEST" ]; then
+              echo "First release on \`$LAMBDA_ALIAS\`: there is no earlier version to go back to. Fix and release again."
+            elif [ -n "$LAMBDA_ALIAS" ]; then
+              echo "Move the alias back — immediate, no upload. Run it with an operator role (\`lambda:UpdateAlias\`):"
+              echo
+              echo '```'
+              echo "aws lambda update-alias --function-name $LAMBDA_FUNCTION_NAME --name $LAMBDA_ALIAS --function-version ${PREVIOUS:-<previous version>} --routing-config 'AdditionalVersionWeights={}'"
+              echo '```'
+            elif [ -z "$PREVIOUS" ]; then
+              echo "Nothing to roll back: the run stopped before it changed the function."
+            else
+              if [ "$UPLOADED" = true ]; then echo "The new code is live: callers run \$LATEST."; else echo "This run uploaded nothing."; fi
+              echo
+              if [[ "$PREVIOUS" =~ ^[0-9]+$ ]]; then
+                echo "Put the code of version \`$PREVIOUS\` back. It works as long as that version exists. Run it with an"
+                echo "operator role (\`lambda:GetFunction\`, \`lambda:UpdateFunctionCode\`); the upload happens only if the hash matches:"
+                echo
+                echo '```'
+                echo "aws lambda get-function --function-name $LAMBDA_FUNCTION_NAME --qualifier $PREVIOUS --query Code.Location --output text \\"
+                echo "  | sed 's/.*/url = \"&\"/' | curl -sSf -K - -o rollback.zip"
+                echo "[ \"\$(openssl dgst -sha256 -binary rollback.zip | base64 -w0)\" = '$PREVIOUS_SHA' ] \\"
+                echo "  && aws lambda update-function-code --function-name $LAMBDA_FUNCTION_NAME --architectures $ARCHITECTURE --zip-file fileb://rollback.zip --query CodeSha256"
+                echo '```'
+              else
+                echo "No earlier version with other code exists: fix and release again."
+              fi
+            fi
+            echo
+            echo "Code only: configuration, environment variables and triggers are Terraform's."
+            echo
+            echo "Run: $RUN_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A deploy marker and a failure alert in the team channel — same step as app-cd-ecs.yml.
+      # DEPLOY_NOTIFY_TOPIC is the NAME of the house `chatbot_slack` module's SNS topic (its ARN carries
+      # the account ID, a secret here). Best effort: it never changes the outcome of the release.
+      - name: Notify the team channel
+        if: always() && vars.DEPLOY_NOTIFY_TOPIC != ''
+        continue-on-error: true
+        env:
+          TOPIC_NAME: ${{ vars.DEPLOY_NOTIFY_TOPIC }}
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$STATUS" in success) icon=":white_check_mark:" ;; cancelled) icon=":no_entry_sign:" ;; *) icon=":x:" ;; esac
+          msg=$(jq -n --arg icon "$icon" --arg repo "$GITHUB_REPOSITORY" --arg env "$ENVIRONMENT" --arg st "$STATUS" \
+                      --arg sha "${GITHUB_SHA:0:12}" --arg ref "$GITHUB_REF_NAME" --arg url "$RUN_URL" \
+                '{version: "1.0", source: "custom", content: {textType: "client-markdown",
+                  title: "\($icon) \($repo) → \($env): \($st)",
+                  description: "Commit `\($sha)` (\($ref))\nRun, summary and rollback: \($url)"}}')
+          aws sns publish --topic-arn "arn:aws:sns:$AWS_REGION:$AWS_ACCOUNT_ID:$TOPIC_NAME" --message "$msg" >/dev/null

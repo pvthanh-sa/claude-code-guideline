@@ -44,17 +44,21 @@ tracked_secret_paths() {
     # repo runs on is "commit the .example, gitignore the filled file". A guard that blocks
     # `vault.example` or `inventory.ini.example` blocks a file that is SUPPOSED to be tracked
     # -- and the first thing anyone does with a guard that cries wolf is switch it off.
+    # A key named after its host (`server.example.key`) is not a twin: the extension decides.
     case "$f" in
+      *.pem|*.key|*.p12|*.pfx|*.tfstate|*.tfstate.backup) ;;
       *.example|*.example.*|*.sample|*.template|*.dist) continue ;;
     esac
     b=$(basename "$f")
     for pat in $SECRET_PATHS; do [ "$b" = "$pat" ] && { echo "$f"; break; }; done
+    # Every mode file counts (.env.local, .env.production …): Vite, Next and dotenv all load them.
+    case "$b" in .env.*) echo "$f" ;; esac
     case "$f" in
       */.vault_pass*|.vault_pass*)            echo "$f" ;;
       */group_vars/*/vault*|group_vars/*/vault*)  echo "$f" ;;
       */host_vars/*/vault*|host_vars/*/vault*)    echo "$f" ;;
       */backend-*.hcl|backend-*.hcl)          echo "$f" ;;
-      *.pem|*.p12|*.pfx)                      echo "$f" ;;
+      *.pem|*.key|*.p12|*.pfx)                echo "$f" ;;
       *.tfstate|*.tfstate.backup)             echo "$f" ;;
       tfplan*|*/tfplan*|*.tfplan*)            echo "$f" ;;
     esac
@@ -70,7 +74,7 @@ if [ -n "$OFFENDERS" ]; then
   echo "   a bare high-entropy string that matches no rule, so it scans clean."
   echo "   1) git rm --cached <path>   2) confirm it is in .gitignore   3) ROTATE the secret"
   echo "      (it is in your local history already, and history is what gets pushed)"
-  echo "   Deliberate exception? Remove the pattern from SECRET_PATHS in .githooks/pre-push"
+  echo "   Deliberate exception? Remove the pattern from tracked_secret_paths in .githooks/pre-push"
   echo "   and say why in the commit message."
   exit 1
 fi
@@ -82,7 +86,7 @@ CONFIG_ARG=""
 # A release, never `:latest`: upstream's latest lags the v1 line (it served 1.8.1, which is affected
 # by GHSA-93cv-92xc-php5 — code execution through repo-local git textconv helpers, fixed in 1.10.0)
 # and is the tag that will jump to v2. Keep in step with secret-scan.yml.
-BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1"
+BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"
 
 # HISTORY vs WORKING TREE. The git-mode scanners read COMMITTED HISTORY, which is the
 # right target for a push — except in the one case where it silently is not:
@@ -145,19 +149,29 @@ if [ -z "$SCANNER" ] && command -v docker >/dev/null 2>&1 && docker image inspec
 fi
 
 if [ "$SCAN_TARGET" = "committed history" ]; then MODE=git; else MODE=dir; fi
+# git log shows nothing for a merge commit, so a secret typed while resolving a conflict is never read.
+# remerge shows what the merge itself added; it needs git 2.35, which the image has.
+LOG_OPTS=""
+if [ "$MODE" = git ]; then
+  if [ "$SCANNER" = "betterleaks (docker)" ] || git log -1 --diff-merges=remerge >/dev/null 2>&1; then
+    LOG_OPTS="--log-opts=--full-history --diff-merges=remerge --all"
+  else
+    echo "⚠️  secret-scan: git is older than 2.35 — what merge commits add is not scanned here (CI does)."
+  fi
+fi
 case "$SCANNER" in
   "betterleaks (binary)")
-    run_scan() { betterleaks "$MODE" . --redact ${CONFIG_ARG}; } ;;
+    run_scan() { betterleaks "$MODE" . --redact ${CONFIG_ARG} ${LOG_OPTS:+"$LOG_OPTS"}; } ;;
   "gitleaks (binary)")
     if [ "$MODE" = git ]; then
-      run_scan() { gitleaks detect --no-banner --redact ${CONFIG_ARG}; }
+      run_scan() { gitleaks detect --no-banner --redact ${CONFIG_ARG} ${LOG_OPTS:+"$LOG_OPTS"}; }
     else
       run_scan() { gitleaks dir . --no-banner --redact ${CONFIG_ARG}; }
     fi ;;
   "betterleaks (docker)")
     # -u matches host ownership so git inside the container doesn't reject the mounted repo
     # ("dubious ownership"); the repo is mounted at /repo and .gitleaks.toml resolves there.
-    run_scan() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact ${CONFIG_ARG}; } ;;
+    run_scan() { docker run --rm --network none -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact ${CONFIG_ARG} ${LOG_OPTS:+"$LOG_OPTS"}; } ;;
   *)
     echo "❌ secret-scan: no usable scanner (betterleaks >= 1.10.0 or gitleaks >= 8.25.0 binary, or the Docker image)."
     echo "   Install a binary, OR pull the image:  docker pull $BL_IMG"

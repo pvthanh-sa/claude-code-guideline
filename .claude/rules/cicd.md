@@ -51,6 +51,8 @@ globs:
 - Never expose secrets in logs or echo statements
 - Use `secrets.AWS_ACCOUNT_ID` — never hardcode account IDs
 - Set `permissions: id-token: write, contents: read` for OIDC
+- A security check that could not read a file fails: zizmor runs with `strict-collection` — by default
+  it skips a workflow it cannot parse and reports no findings
 
 ## Docker
 - Cache layers in CI (`docker/build-push-action` with `cache-from/cache-to: type=gha`). **Never in a
@@ -113,26 +115,34 @@ Run the checks for every candidate (kit default included) and record the outcome
   (`helm upgrade --atomic`, OIDC → an EKS access entry scoped to the namespace). Adding a controller
   is an infrastructure decision for the spec (G1) — never a side effect of a pipeline template
 - **Static front end** → S3 + CloudFront (Deployment Patterns below)
-- Anything else (Lambda, App Runner, Beanstalk, on-prem) → the platform's native deploy path, chosen
-  with the same criteria
+- **Lambda (zip package)** → update the code by hash, publish a version, invoke it, move the alias.
+  Terraform owns the function and ignores its code
+- Anything else (a container-image function, App Runner, Beanstalk, on-prem) → the platform's native
+  deploy path, chosen with the same criteria
 
 ### Invariants — every tool, every target
 - Container targets: build, scan, push and deploy run in **one job** behind the GitHub Environment —
   GitHub drops any job output containing a secret (the ECR URI carries the account ID), and Required
-  reviewers ask once per job. **Static front ends split** into a `build` job with no id-token and no
-  environment, and a `deploy` job that runs only the AWS CLI on the checked artifact: `npm ci` runs
-  every dependency's install scripts, and in a job with `id-token: write` any of them could mint the
-  production OIDC token
-- **Production is gated in the pipeline, not only in settings.** The CD `setup` job deploys to
-  production only a release tag (`vMAJOR.MINOR.PATCH[-suffix]`) whose commit is on the release branch
-  and passed the required workflows. Settings add to it where the plan allows: on a **private** repo,
+  reviewers ask once per job. **Static front ends and zip-packaged functions split** into a `build` job
+  with no id-token and no environment, and a `deploy` job that runs only the AWS CLI on the checked
+  artifact: `npm ci` runs every dependency's install scripts, and in a job with `id-token: write` any
+  of them could mint the production OIDC token
+- **Production is gated in the pipeline AND in settings — neither is enough alone.** The CD `setup` job
+  deploys to production only a release tag (`vMAJOR.MINOR.PATCH[-suffix]`) whose commit is on the
+  release branch and whose newest **push** run of each required workflow there is green. That check runs
+  from the tagged commit, so it stops mistakes, not someone who may create `v*` tags and edits it. Two
+  settings stop that and are required **before the production role exists**: a tag ruleset on who creates
+  `v*`, and a `production` environment that admits only `v*` tags. On a **private** repo,
   environments need Pro/Team (Free has none) and Required reviewers need Enterprise Cloud — never
   promise an approval gate the plan does not have
 - Runtime configuration of an ECS service is the pipeline's (the house `ecs` module registers empty
   `environment`/`secrets`): committed `deploy/ecs/<env>.env` (plain) and `deploy/ecs/<env>.secrets`
   (keys of the app secret, never values), authoritative when present
 - A re-run reuses the image the registry already holds for that SHA (re-scanned), never rebuilds it
-- OIDC trust per environment: `sub = repo:<org>/<repo>:environment:<env>` — never `repo:<org>/<repo>:*`
+- OIDC trust per environment: `sub = <sub prefix>:environment:<env>`, exact — never `repo:<org>/<repo>:*`.
+  The prefix is `repo:<org>/<repo>`, or `repo:<org>@<org-id>/<repo>@<repo-id>` for a repo created,
+  renamed or transferred after 2026-07-15; read it, never guess it:
+  `gh api repos/<org>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix`
 - `permissions: {}` at workflow level, each job granted only what it uses; `persist-credentials:
   false` on every checkout; actions pinned by SHA, images by digest, kept current by Dependabot (with
   a cooldown) or Renovate
@@ -146,7 +156,12 @@ Run the checks for every candidate (kit default included) and record the outcome
   per file name, never per directory — long immutable cache; then the rest, `no-cache`) → CloudFront
   invalidation with wait → smoke test → prune only what neither this release nor the previous one
   has — in that order, so no page, not even one cached in an open tab, is served whose scripts are
-  missing
+  missing. A site behind a gate is smoke-tested through it (expected status without credentials, then
+  with them), not exempted
+- **Backend (Lambda, zip):** Build (no cloud credentials) → size, architecture and secret checks on the
+  zip → update code, verified by `CodeSha256` → publish a version → invoke that version with a
+  read-only event → move the alias. Rollback = move the alias back. Callers on `$LATEST` lose both the
+  pre-traffic check and the instant rollback
 - Include GitHub Step Summary for deployment logging
 - Include rollback information in summary
 

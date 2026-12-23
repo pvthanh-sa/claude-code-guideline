@@ -65,6 +65,7 @@ claude-review/
 | Subagents are prompt files, not `.claude/agents/*.md` | Same reason. The main reviewer passes the file's text to a `general-purpose` subagent, which works in any repo with no agent definitions. |
 | The guide is read from the **base branch** into `$RUNNER_TEMP`, passed with `--add-dir` | A PR cannot rewrite the rules it is reviewed by. Writing into the workspace instead would collide with the action's own `git checkout` of the PR branch. Tested: a PR replacing `protocol.md` still gets the base copy; the bootstrap PR falls back to its own copy with a notice; neither present → hard error. |
 | Explicit `--disallowedTools` for edits and `git add/commit/push/rm` | `track_progress` runs tag mode, which grants file edits (`acceptEdits`) and git commit/push by default. An automatic review must be read-only; deny rules win over allow rules. |
+| Explicit `--permission-mode acceptEdits` in both workflows | The action's own default is `auto`: a call no rule covers goes to a safety review instead of being denied. Both runs read untrusted text (the pull request, the thread), so they run only what the allow list names. |
 | Every 🔴 goes through an independent verifier subagent | Precision. A reviewer that cries wolf gets ignored; the verifier tries to refute each blocker against the code. |
 | `repo-context.md` is repo-owned and never overwritten | It is where a team corrects the reviewer (*Do not flag*, *Conventions*, *Hot spots*). Kit-owned files can then be upgraded freely. |
 | Advisory, never a merge gate | LLM output varies run to run. Gates stay deterministic (lint/tests, `iac-scan.yml`, `ansible-scan.yml`, `secret-scan.yml`); the reviewer reads their results and does not repeat them. |
@@ -72,7 +73,7 @@ claude-review/
 | SHA-pinned actions, refreshed by re-running the installer | `cicd.md`: production-facing repos pin third-party actions to a commit SHA. The kit installs the review only — no Dependabot or other repo changes; re-running `/claude-review-setup` moves the pins to the newest exact release. |
 | Model via repo variable `CLAUDE_REVIEW_MODEL` (default `opus`) | Tune cost per repo without editing the workflow. |
 
-Verified against `anthropics/claude-code-action` v1.0.258 source: `claude_args` parsing
+Verified against `anthropics/claude-code-action` v1.0.298 source: `claude_args` parsing
 (`base-action/src/parse-sdk-options.ts` — repeated `--allowedTools`/`--disallowedTools` accumulate,
 `--add-dir` becomes `additionalDirectories`), tag-mode default tools (`src/modes/tag/index.ts`), and
 config restore (`src/github/operations/restore-config.ts`).

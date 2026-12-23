@@ -19,9 +19,10 @@ updates:
       github-actions:
         patterns: ['*']
 
-  # >>> app-cicd:ecosystems — /app-cicd keeps the entries for what this repo actually uses.
+  # >>> app-cicd:ecosystems — /app-cicd keeps the entries for what this repo actually uses, and lists
+  # EVERY directory that has a lockfile: one left out is never updated.
   - package-ecosystem: npm
-    directory: /
+    directories: [/]               # e.g. [/, /packaging/lambda]
     schedule:
       interval: weekly
     cooldown:

@@ -115,7 +115,7 @@ reader should finish §1–§3 with a correct mental model, then use §4–§8 a
   Provisioning belongs in §4; what runs *inside* the host belongs here.
 - **§4.2 Delivery (application repos)** — include **only when** spec §8.2 lists app repos or the env
   has a `github-deploy.tf`; omit it otherwise. One row per app repo per environment: *app repo ·
-  target · deploy role (name, trust `repo:<org>/<repo>:environment:<env>`) · what it may touch ·
+  target · deploy role (name, its exact trusted `sub`, copied from the `.tf`) · what it may touch ·
   GitHub Environment*. Then one line naming the seam — the `app_deploy_contract` output Stage 3c loads
   into each repo's GitHub Environment. The role is infrastructure, but nothing else in this doc says
   which repo can deploy what — and a reviewer auditing access starts exactly there.

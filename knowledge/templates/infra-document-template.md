@@ -111,8 +111,8 @@ Terraform creates each app repo's deploy identity; the repo's pipeline (Stage 3c
 
 | App repo | Target | Deploy role · trust | May touch | GitHub Environment |
 |----------|--------|---------------------|-----------|--------------------|
-| `<org/api>` | ECS (CodeDeploy b/g) | `<role>` · `repo:<org/api>:environment:<env>` | ECR repo, task family, service, deployment group | `<env>` |
-| `<org/web>` | S3 + CloudFront | `<role>` · `repo:<org/web>:environment:<env>` | bucket objects, invalidations | `<env>` |
+| `<org/api>` | ECS (CodeDeploy b/g) | `<role>` · `<sub prefix>:environment:<env>` | ECR repo, task family, service, deployment group | `<env>` |
+| `<org/web>` | S3 + CloudFront | `<role>` · `<sub prefix>:environment:<env>` | bucket objects, invalidations | `<env>` |
 
 **The Terraform → GitHub seam.** `terraform output -json app_deploy_contract` holds each repo's
 non-sensitive variables; Stage 3c loads them into the repo's GitHub Environment (`gh variable set

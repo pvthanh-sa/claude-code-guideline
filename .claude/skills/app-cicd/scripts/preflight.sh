@@ -3,7 +3,7 @@
 #
 # Prints `key=value` lines and nothing else on stdout, so the skill can quote them back verbatim.
 # It decides nothing: every value is something it SAW in the repo, and an empty value means "not
-# found", never "assumed". Exit 0 on success, 1 when the directory is not a git work tree.
+# found", never "assumed". Exit 0 on success, 1 when the directory is not a git work tree (stop there).
 #
 # Usage: preflight.sh [--repo <dir>]
 set -uo pipefail
@@ -11,7 +11,7 @@ set -uo pipefail
 repo="."
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) repo="${2:?--repo needs a directory}"; shift 2 ;;
+    --repo) [ -n "${2:-}" ] || { echo "error=--repo needs a directory"; exit 2; }; repo="$2"; shift 2 ;;
     -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -42,23 +42,23 @@ kv other_dockerfiles "$(git ls-files '*Dockerfile*' 2>/dev/null | grep -vx 'Dock
 kv dockerignore "$(first_existing .dockerignore)"
 kv compose "$(first_existing compose.yaml compose.yml docker-compose.yml docker-compose.yaml)"
 
-# --- ecosystems and their lockfiles (SCA only sees what is LOCKED) ------------------------------
-eco=(); locks=()
-if has package.json; then
-  eco+=(npm)
-  for l in package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml bun.lock bun.lockb; do has "$l" && locks+=("$l"); done
-fi
-if has pyproject.toml || has requirements.txt || has Pipfile || has setup.py; then
-  eco+=(pip)
-  for l in poetry.lock uv.lock Pipfile.lock requirements.txt; do has "$l" && locks+=("$l"); done
-fi
-has go.mod && { eco+=(gomod); has go.sum && locks+=(go.sum); }
+# --- ecosystems (root manifests) and every lockfile in the repo (SCA only sees what is LOCKED) ----
+files=$(git ls-files --cached --others --exclude-standard 2>/dev/null)
+eco=()
+has package.json && eco+=(npm)
+{ has pyproject.toml || has requirements.txt || has Pipfile || has setup.py; } && eco+=(pip)
+has go.mod && eco+=(gomod)
 has pom.xml && eco+=(maven)
-{ has build.gradle || has build.gradle.kts; } && { eco+=(gradle); has gradle.lockfile && locks+=(gradle.lockfile); }
-has composer.json && { eco+=(composer); has composer.lock && locks+=(composer.lock); }
-has Gemfile && { eco+=(bundler); has Gemfile.lock && locks+=(Gemfile.lock); }
+{ has build.gradle || has build.gradle.kts; } && eco+=(gradle)
+has composer.json && eco+=(composer)
+has Gemfile && eco+=(bundler)
 kv ecosystems "${eco[*]:-}"
-kv lockfiles "${locks[*]:-}"
+# Not only the root: a second package (packaging/lambda/package-lock.json) ships too, and Dependabot
+# needs an entry per directory.
+kv lockfiles "$(grep -E '(^|/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|poetry\.lock|uv\.lock|Pipfile\.lock|requirements\.txt|go\.sum|gradle\.lockfile|composer\.lock|Gemfile\.lock)$' <<<"$files" \
+  | grep -vE '(^|/)(node_modules|vendor)/' | sort | tr '\n' ' ' | sed 's/ $//')"
+# secret-scan.yml blocks these: the required check is red until they leave the repo.
+kv tracked_env_files "$(git ls-files 2>/dev/null | grep -E '(^|/)\.env(\.[^/]+)?$' | grep -vE '\.(example(\.[^/]+)?|sample|template|dist)$' | tr '\n' ' ' | sed 's/ $//')"
 
 # --- Node specifics: package manager, version source, scripts, framework ----------------------
 if has package.json; then
@@ -72,7 +72,8 @@ if has package.json; then
   kv node_scripts "$(python3 -I -c 'import json;print(" ".join(sorted(json.load(open("package.json")).get("scripts",{}))))' 2>/dev/null)"
   deps=$(python3 -I -c 'import json;d=json.load(open("package.json"));print(" ".join(sorted({**d.get("dependencies",{}),**d.get("devDependencies",{})})))' 2>/dev/null)
   fw=""
-  for f in next nuxt vite @angular/core react-scripts @sveltejs/kit astro @nestjs/core express fastify; do
+  for f in next nuxt vite @angular/core react-scripts @sveltejs/kit astro \
+           @nestjs/core express fastify hono koa @hapi/hapi; do
     case " $deps " in *" $f "*) fw="$fw $f" ;; esac
   done
   kv node_frameworks "${fw# }"
@@ -92,13 +93,27 @@ kv existing_sonar_config "$(first_existing sonar-project.properties)"
 kv existing_codeowners "$(first_existing .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS)"
 
 # --- deployment-target hints (the skill weighs these; this script only reports them) -----------
-k8s=""; ecs=""
+k8s=""; ecs=""; lambda_docs=""
 for f in CLAUDE.md .claude/CLAUDE.md README.md docs/specs/*.md; do
   [ -f "$f" ] || continue
   grep -qiE 'kubernetes|\beks\b|argo ?cd|helm|kustomiz' "$f" 2>/dev/null && k8s="$k8s $f"
   grep -qiE '\becs\b|fargate|codedeploy' "$f" 2>/dev/null && ecs="$ecs $f"
+  grep -iE '\blambda\b' "$f" 2>/dev/null | grep -qviE 'lambda@edge' && lambda_docs="$lambda_docs doc:$f"
 done
 kv hint_kubernetes "${k8s# }"
 kv hint_ecs "${ecs# }"
+# A function has no Dockerfile and often a `build` script — the same shape as a static client. Its own
+# files, dependencies and handler types tell them apart; a doc mention alone may be about another repo.
+lambda=""
+for f in serverless.yml serverless.yaml serverless.ts samconfig.toml sst.config.ts; do has "$f" && lambda="$lambda file:$f"; done
+for f in template.yaml template.yml; do grep -qs 'AWS::Serverless' "$f" && lambda="$lambda file:$f"; done
+for d in @types/aws-lambda aws-lambda serverless serverless-http @middy/core @aws-lambda-powertools/logger \
+         @vendia/serverless-express @codegenie/serverless-express @fastify/aws-lambda; do
+  case " ${deps:-} " in *" $d "*) lambda="$lambda dep:$d" ;; esac
+done
+grep -qsE '^\s*"?(mangum|aws-lambda-powertools|chalice)\b' requirements.txt pyproject.toml && lambda="$lambda dep:python"
+for f in $(git grep -lE 'hono/aws-lambda|APIGatewayProxy(Event|Handler)|LambdaFunctionURL|awslambda\.|def lambda_handler' -- '*.ts' '*.js' '*.mjs' '*.py' 2>/dev/null | head -3); do lambda="$lambda code:$f"; done
+lambda="$lambda$lambda_docs"
+kv hint_lambda "${lambda# }"
 kv k8s_manifests "$(git ls-files 2>/dev/null | grep -E '(^|/)(kustomization\.ya?ml|Chart\.yaml)$' | head -5 | tr '\n' ' ' | sed 's/ $//')"
 kv task_definition_files "$(git ls-files 2>/dev/null | grep -iE 'task-?def[a-z-]*\.json$' | head -5 | tr '\n' ' ' | sed 's/ $//')"

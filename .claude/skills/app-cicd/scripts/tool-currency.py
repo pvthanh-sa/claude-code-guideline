@@ -7,11 +7,12 @@ workflow files, report what a human needs before trusting it in a pipeline:
   pinned      the tag the pin claims (`# vX.Y.Z`) and whether the SHA really is that tag
   latest      the newest release, its date, and whether GitHub marks it immutable
   health      archived? days since the last release; a pin younger than the update cooldown
-  advisories  published GitHub security advisories against the action or the tool's repo
-  binaries    for an action that INSTALLS a tool (trivy-action, zizmor-action, setup-trivy): the
-              tool version it really installs — `with: version:`, else the action's own default,
-              which is flagged — checked like any other pin; and for zizmor-action, whether the
-              pinned action ships the lock file for that version (without it every run fails)
+  advisories  published security advisories: the repo's own and, for an action, GitHub's database
+  binaries    for an action that INSTALLS a tool (trivy-action, setup-trivy, zizmor-action,
+              scan-action, sbom-action): the tool version it really installs — its version input,
+              else the action's own default, which is flagged — checked like any other pin; and for
+              zizmor-action, whether the pinned action ships the lock file for that version
+              (without it every run fails)
 
 It decides nothing. A flag means "read the release notes / advisory before keeping or bumping this",
 not "bump". Newest is not automatically best: a major released last week can wait for its first
@@ -44,7 +45,9 @@ IMAGE_REPOS = {
     "ghcr.io/betterleaks/betterleaks": "betterleaks/betterleaks",
     "hadolint/hadolint": "hadolint/hadolint",
     "anchore/grype": "anchore/grype",
+    "anchore/syft": "anchore/syft",
     "ghcr.io/opengrep/opengrep": "opengrep/opengrep",
+    "ghcr.io/aquasecurity/trivy": "aquasecurity/trivy",
 }
 USES = re.compile(r"uses:\s*([\w.-]+/[\w.-]+)(?:/[\w./-]+)?@([0-9a-f]{40}|[\w.-]+)\s*(?:#\s*(\S+))?")
 # Actions that install a tool binary: action repo -> (tool repo, input that picks the version).
@@ -52,6 +55,8 @@ TOOL_ACTIONS = {
     "aquasecurity/trivy-action": ("aquasecurity/trivy", "version"),
     "aquasecurity/setup-trivy": ("aquasecurity/trivy", "version"),
     "zizmorcore/zizmor-action": ("zizmorcore/zizmor", "version"),
+    "anchore/scan-action": ("anchore/grype", "grype-version"),
+    "anchore/sbom-action": ("anchore/syft", "syft-version"),
 }
 COOLDOWN_DAYS = 7  # dependabot.yml `cooldown`: a release this young has not been out long enough
 IMAGE = re.compile(r"((?:ghcr\.io/)?[\w.-]+/[\w.-]+):(v?\d[\w.-]*|latest)\b(?:@sha256:[0-9a-f]{64})?")
@@ -103,21 +108,26 @@ def vtuple(v):
     return tuple(int(n) for n in nums[:3]) + (0,) * (3 - len(nums[:3]))
 
 
+CLAUSE = re.compile(r"(>=|<=|>|<|==?)?\s*(v?\d+(?:\.\d+)*(?:-[A-Za-z][\w.]*)?)")
+
+
 def in_range(version, rng):
-    """True when `version` satisfies a GitHub advisory range such as '>= 4.0.0, < 6.0.0'."""
+    """Whether `version` is inside an advisory's range; None when the range cannot be read. Maintainers
+    type it by hand: '>= 4.0.0, < 6.0.0', '>= v0.69.0 && < v0.70.0', '>= 3.1 and < 3.4, or < 2'."""
     ops = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
-           "<": lambda a, b: a < b, "=": lambda a, b: a == b}
-    for clause in filter(None, (c.strip() for c in (rng or "").split(","))):
-        m = re.match(r"(>=|<=|>|<|=)?\s*(\S+)", clause)
-        op, ver = (m.group(1) or "="), m.group(2)
-        if not ops[op](vtuple(version), vtuple(ver)):
-            return False
-    return bool(rng)
+           "<": lambda a, b: a < b, "=": lambda a, b: a == b, "==": lambda a, b: a == b}
+    inside = False
+    for alternative in re.split(r"\|\||\bor\b", rng):
+        clauses = CLAUSE.findall(alternative)
+        if not clauses or re.sub(r"\band\b|[\s,&]", "", CLAUSE.sub("", alternative)):
+            return None  # words, or a '1.0 - 2.0' span: for a person to read
+        inside |= all(ops[op or "="](vtuple(version), vtuple(ver)) for op, ver in clauses)
+    return inside
 
 
 def affecting(advisories, repo, version):
     """(hits, unclear) — GHSA ids whose vulnerable range contains `version`, and ids that name this
-    repo but give no range to test (those must be read, never assumed safe)."""
+    repo but give no range this script can test (those must be read, never assumed safe)."""
     names = {repo.lower(), repo.split("/")[1].lower(), f"github.com/{repo}".lower()}
     hits, unclear = set(), set()
     for a in advisories or []:
@@ -127,9 +137,10 @@ def affecting(advisories, repo, version):
             if name not in names and not name.startswith(f"github.com/{repo.lower()}/"):
                 continue
             rng = (v.get("vulnerable_version_range") or "").strip()
-            if not rng:
+            inside = in_range(version, rng)
+            if inside is None:
                 unclear.add(a.get("ghsa_id", "?"))
-            elif in_range(version, rng):
+            elif inside:
                 hits.add(a.get("ghsa_id", "?"))
     return sorted(hits), sorted(unclear - hits)
 
@@ -173,7 +184,8 @@ def collect(paths, have_gh=False):
     files = []
     for p in paths:
         if os.path.isdir(p):
-            files += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.endswith((".yml", ".yaml"))]
+            files += [os.path.join(p, f) for f in sorted(os.listdir(p))
+                      if f.endswith((".yml", ".yaml")) or f in ("pre-commit", "pre-push")]   # git hooks pin images too
         elif os.path.isfile(p):
             files.append(p)
     found, extra = {}, {}   # extra: (kind, repo) -> set of notes that belong to that row
@@ -194,6 +206,10 @@ def collect(paths, have_gh=False):
                     version = inputs.get(key)
                     if not version or version == "latest":
                         default = action_default(repo, ref, key) if have_gh else None
+                        if not default and not version:   # the default lives in the action's code
+                            extra.setdefault(("action", repo), set()).add(
+                                f"{tool} version not pinned in {os.path.basename(f)} — the action picks its own; set {key}")
+                            continue
                         version = default or version or "latest"
                         extra.setdefault(("action", repo), set()).add(
                             f"{tool} version not pinned in {os.path.basename(f)} — the action installs {version}")
@@ -241,13 +257,15 @@ def main():
         published = rel.get("published_at", "") if rel else ""
         age = (now - dt.datetime.fromisoformat(published.replace("Z", "+00:00"))).days if published else None
         immutable = rel.get("immutable") if rel else None
+        # The repo's own advisories, and for an action GitHub's database too: the database holds
+        # advisories written by others, and gets the repo's own days or weeks after they are published.
         adv = None
         if have_gh:
+            sources = [gh_json(f"repos/{repo}/security-advisories?state=published&per_page=100")]
             if kind == "action":
-                a = gh_json(f"/advisories?ecosystem=actions&affects={repo}&per_page=100")
-            else:
-                a = gh_json(f"repos/{repo}/security-advisories?state=published&per_page=100")
-            adv = a if isinstance(a, list) else None
+                sources.append(gh_json(f"/advisories?ecosystem=actions&affects={repo}&per_page=100"))
+            if all(isinstance(s, list) for s in sources):
+                adv = [a for s in sources for a in s]
         for ref, claimed in sorted(pins):
             notes = []
             if kind == "action" and re.fullmatch(r"[0-9a-f]{40}", ref):
@@ -285,9 +303,9 @@ def main():
                 if hits:
                     notes.append(f"AFFECTED by {', '.join(hits)} — bump past the fixed version")
                 if unclear:
-                    notes.append(f"{', '.join(unclear)} give no version range — read them")
+                    notes.append(f"{', '.join(unclear)} give no readable version range — read them")
                 if not hits and not unclear:
-                    advisory_note = f" ({len(adv)} past advisory(ies), none affect this version)"
+                    advisory_note = f" ({len({a.get('ghsa_id') for a in adv})} past advisory(ies), none affect this version)"
             flags += bool(notes)
             risky = [n for n in notes if any(m in n for m in RISK_MARKERS)]
             if risky:
