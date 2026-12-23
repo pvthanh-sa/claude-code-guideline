@@ -12,7 +12,7 @@ What each layer sees:
 | Check | pre-push hook | CI |
 |---|---|---|
 | Secret **content** in history (rules + `db-uri-inline-password`) | ✓ | ✓ |
-| A **credential file** committed — `.vault_pass`, `.env` and every `.env.<mode>` (`.env.local`, `.env.production`), `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example`/`.sample`/`.template`/`.dist` twins are not matched | ✓ (files tracked at push time) | ✓ (rules `credential-file-committed` and `env-file-committed`, every commit that added or changed one) |
+| A **credential file** committed — `.vault_pass`, `.env` and every `.env.<mode>` (`.env.local`, `.env.production`), `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example`/`.sample`/`.template`/`.dist` twins are not matched | ✓ (files tracked at push time) | ✓ (every commit that added or changed one: rules `credential-file-committed` and `env-file-committed` for text; the *Binary credential files* step for binary ones, which the scanner skips) |
 | A leak on a branch other than the one being pushed | — | weekly scan |
 | A key name in `deploy/ecs/<env>.secrets` (`DB_PASSWORD=db_password`, written by `/app-cicd`) | not reported — allowlisted for that path and a lowercase `snake_case` key only; a real value there is reported | same |
 
@@ -40,7 +40,8 @@ cp secret-scan.yml /path/to/repo/.github/workflows/secret-scan.yml
 ```
 
 **A repo with no remote** never pushes, so `pre-push` never fires. It takes `pre-commit` instead, which
-scans what is being committed — `git commit -a` and `git commit <path>` included — with the Docker image:
+refuses a staged credential file by name, then scans what is being committed — `git commit -a` and
+`git commit <path>` included — with the Docker image:
 
 ```bash
 cp pre-commit /path/to/repo/.githooks/pre-commit && chmod +x /path/to/repo/.githooks/pre-commit
@@ -107,6 +108,9 @@ private/org). It rejects pushes containing recognised secret patterns.
   configuration lives in `deploy/static/<env>.env`, where the build accepts only names with a public
   prefix. To keep the file anyway, add that one path to the `[[rules.allowlists]]` of
   `env-file-committed` in `.gitleaks.toml` and to the twins line of the hook, with the reason.
+- **A binary credential file kept on purpose** (a test keystore): CI prints one line per commit and file;
+  put it in `.gitleaksignore`. The pre-commit hook takes the same line without the commit
+  (`test/fixtures/dev.p12:credential-file-committed:0`).
 
 - Bypass the local hook only when you're certain it's a false positive: `git push --no-verify`.
 - Real leak? **Rotate the credential immediately** — removing it from code is not enough.

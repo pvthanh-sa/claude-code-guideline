@@ -96,12 +96,14 @@ no pin at risk · OIDC module: 12 of 12 `terraform test` cases (one of them fail
 ## Second run, 2026-12-23 — the fixed kit with `--local`
 
 The same two repos, on kit `c1e464f`. Of F1–F35 none came back. It reported 10 new findings (numbered T1–T10
-here; the trial calls them N1–N10), and checking them turned up two more (T11, T12). The trial then found T13 in the fix for F35.
+here; the trial calls them N1–N10), and checking them turned up two more (T11, T12). The trial then found T13 in the fix for F35,
+and a review of the commit led to T14.
 
 | # | Holds | Change |
 |---|---|---|
 | **T11** | **high** | The pre-commit hook let secrets through on `git commit -a` and `git commit <path>`: git commits those from a temporary index, the container read the old one, "scanned 0 bytes", exit 0. The hook now passes `GIT_INDEX_FILE`; it also works in a linked worktree |
 | **T13** | **high** | `env-file-committed` took the file's whole content as the secret, so any global allowlist excused the file: a `.env.production` holding `<your-api-key>`, or just `DEBUG=false` (a built-in allowlist), passed every layer that scans content. The secret is now the first `=` or `:`. Of 14 kinds of content the old rule missed 6, the new one misses 1 (a bare token, not a dotenv file). The one-character regex the trial proposed was worse: the built-in lists excuse a single letter |
+| **T14** | **high** | Binary credential files (`*.p12`, a DER `*.key`, `*.tfstate`, a saved plan) passed the pre-commit hook, `verify.sh` **and CI**: git shows no diff for a binary file, so the scanner reads nothing and says clean, while the docs said CI caught them. The hook now has the path guard `pre-push` had; `secret-scan.yml` and `verify.sh` match binary files by name over the history. A deliberate one goes in `.gitleaksignore`. Found by the automated review of `3eb743f` (the hook) and by checking the other layers (CI) |
 | **T12** | medium | An ignored file staged with `git add -f .env` was missing from what `verify.sh` scans. It is scanned now |
 | T1 | yes | `git rm`-ed files and the old names of `git mv` were still scanned. The clone is now filled from the real tree |
 | T2 | yes | The hook is a kit file, `secret-scan/pre-commit`: image by digest, no network. `pre-push` too. `tool-currency.py` and *Kit currency* read both hooks and `verify.sh` |
@@ -115,6 +117,6 @@ here; the trial calls them N1–N10), and checking them turned up two more (T11,
 | T10 | in part | Documented, no `force` input: production never deploys from a manual run. A `CONFIG_REVISION` variable in Terraform starts fresh instances |
 
 Checked here: `env-file-committed` on Betterleaks 1.10.1 and gitleaks 8.30.1 (staged, history, directory) and
-8.25.0 (history), no `.example`-style twin flagged · the hook in 7 commits (3 kinds of commit, worktrees, clean ones) · the Lambda deploy steps in 9
+8.25.0 (history), no `.example`-style twin flagged · the path guards on 21 files (hook) and 5 histories (CI step) · the hook in 7 commits (3 kinds of commit, worktrees, clean ones) · the Lambda deploy steps in 9
 cases against a stub AWS CLI · `verify.sh --local` on clones of both repos and a fixture · actionlint, zizmor
 (the Lambda template), shellcheck · no pin at risk. Still nothing has run on GitHub Actions or AWS.

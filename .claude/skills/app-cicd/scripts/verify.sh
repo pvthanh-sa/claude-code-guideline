@@ -265,13 +265,29 @@ if [ $baseline = 1 ]; then
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/work" -w /work/src "$IMG_BETTERLEAKS" \
       git . --redact --no-banner "${blargs[@]}" --log-opts='--full-history HEAD' \
       --report-format json --report-path /work/betterleaks.json >/dev/null 2>"$out/betterleaks.err"
-    python3 -I - "$out/betterleaks.json" "$(git -C "$out/src" log -1 --format='%s %H' 2>/dev/null)" <<'PY'
-import json, sys
+    # secret-scan.yml's second step: git shows no diff for a binary file, so the scanner never sees one.
+    git -C "$out/src" -c core.quotePath=false log --full-history HEAD --no-renames --diff-filter=d --numstat --format='commit %H' \
+      > "$out/numstat" 2>/dev/null
+    python3 -I - "$out/betterleaks.json" "$(git -C "$out/src" log -1 --format='%s %H' 2>/dev/null)" "$out/numstat" "$out/src/.gitleaksignore" <<'PY'
+import json, os, re, sys
+CRED = r'''(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
+TWIN = r'''\.(example(\.[^/]+)?|sample|template|dist)$'''
 try:
     r = json.load(open(sys.argv[1])) or []
 except Exception as e:
     print(f"secrets : could not run ({e})"); raise SystemExit(2)
 subject, _, tip = sys.argv[2].rpartition(" ")
+accepted = set(open(sys.argv[4], encoding="utf-8").read().splitlines()) if os.path.exists(sys.argv[4]) else set()
+commit = ""
+for line in open(sys.argv[3], encoding="utf-8", errors="replace"):
+    line = line.rstrip("\n")
+    if line.startswith("commit "):
+        commit = line[7:]
+    elif line.startswith("-\t-\t"):
+        f = line[4:].strip('"')
+        fp = f"{commit}:{f}:credential-file-committed:0"
+        if re.search(CRED, f) and not re.search(TWIN, f) and fp not in accepted:
+            r.append({"RuleID": "credential-file-committed", "File": f, "StartLine": 0, "Commit": commit, "Fingerprint": fp})
 print(f"secrets : {len(r)} finding(s) in the history — {len(r)} would block (betterleaks)")
 r.sort(key=lambda x: (x["File"], x["StartLine"], x["RuleID"], x.get("Commit", "")))   # so two runs can be compared
 for x in r[:20]:

@@ -8,6 +8,24 @@ set -eu
 # The image secret-scan.yml and verify.sh run, by digest: this runs on every commit and reads the repo.
 BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"
 
+# Guard 1 of 2 — PATHS: files that are a credential whatever they hold. The scanner reads nothing of a
+# binary one (a keystore, a saved plan, a DER key) and reports it clean. Same names as .gitleaks.toml;
+# the .example/.sample/.template/.dist twins pass. A deliberate exception (a test keystore): the line
+# `<path>:credential-file-committed:0` in .gitleaksignore, with a comment saying why.
+export CRED_PATHS='(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'
+export CRED_TWINS='\.(example(\.[^/]+)?|sample|template|dist)$'
+offenders=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=d | awk '
+  BEGIN { while ((getline l < ".gitleaksignore") > 0) if (l ~ /:(credential|env)-file-committed:[0-9]+$/) { sub(/:[a-z-]+:[0-9]+$/, "", l); ok[l] = 1 } }
+  { gsub(/^"|"$/, "") }
+  $0 ~ ENVIRON["CRED_PATHS"] && $0 !~ ENVIRON["CRED_TWINS"] && !($0 in ok)')
+if [ -n "$offenders" ]; then
+  echo "secret-scan: a credential file is staged — COMMIT BLOCKED." >&2
+  echo "$offenders" | sed 's/^/     /' >&2
+  echo "  git rm --cached <path>, and add it to .gitignore." >&2
+  exit 1
+fi
+
+# Guard 2 of 2 — CONTENT.
 # git runs a hook from the root of the work tree and names the index being committed in GIT_INDEX_FILE.
 # For `git commit -a` and `git commit <path>` that is a temporary index, not .git/index: without it the
 # scanner reads the old index, finds 0 bytes and lets the secret through. Everything is mounted at its
