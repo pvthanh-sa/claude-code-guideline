@@ -13,6 +13,7 @@ What each layer sees:
 |---|---|---|
 | Secret **content** in history (rules + `db-uri-inline-password`) | ✓ | ✓ |
 | A **credential file** committed — `.vault_pass`, `.env` and every `.env.<mode>` (`.env.local`, `.env.production`), `backend-<env>.hcl`, `.mcp.json`, `credentials.json`, `id_rsa`/`id_ed25519`/`id_ecdsa`, `*.pem`/`*.key`/`*.p12`/`*.pfx`, `group_vars`/`host_vars` `vault[.yml]`, `*.tfstate`, a saved plan (`tfplan*`, `*.tfplan*`) — even if deleted again; `.example`/`.sample`/`.template`/`.dist` twins are not matched | ✓ (files tracked at push time) | ✓ (every commit that added or changed one: rules `credential-file-committed` and `env-file-committed` for text; the *Binary credential files* step for binary ones, which the scanner skips) |
+| A secret added by a **merge commit** itself (typed while resolving a conflict) | ✓ (git 2.35 or later) | ✓ |
 | A leak on a branch other than the one being pushed | — | weekly scan |
 | A key name in `deploy/ecs/<env>.secrets` (`DB_PASSWORD=db_password`, written by `/app-cicd`) | not reported — allowlisted for that path and a lowercase `snake_case` key only; a real value there is reported | same |
 

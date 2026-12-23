@@ -263,15 +263,18 @@ if [ $baseline = 1 ]; then
     # Same arguments as secret-scan.yml. Rule, place and fingerprint only — never the value.
     blargs=(); [ -f "$out/src/.gitleaks.toml" ] && blargs=(--config /work/src/.gitleaks.toml)
     docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$out:/work" -w /work/src "$IMG_BETTERLEAKS" \
-      git . --redact --no-banner "${blargs[@]}" --log-opts='--full-history HEAD' \
+      git . --redact --no-banner "${blargs[@]}" --log-opts='--full-history --diff-merges=remerge HEAD' \
       --report-format json --report-path /work/betterleaks.json >/dev/null 2>"$out/betterleaks.err"
     # secret-scan.yml's second step: git shows no diff for a binary file, so the scanner never sees one.
-    git -C "$out/src" -c core.quotePath=false log --full-history HEAD --no-renames --diff-filter=d --numstat --format='commit %H' \
-      > "$out/numstat" 2>/dev/null
+    numstat() { git -C "$out/src" -c core.quotePath=false log --full-history "$@" HEAD --no-renames --diff-filter=d --numstat --format='commit %H'; }
+    numstat --diff-merges=remerge > "$out/numstat" 2>/dev/null || {
+      echo "note  git here is older than 2.35: binary files added by a merge commit are not checked (CI does)"
+      numstat > "$out/numstat"
+    }
     python3 -I - "$out/betterleaks.json" "$(git -C "$out/src" log -1 --format='%s %H' 2>/dev/null)" "$out/numstat" "$out/src/.gitleaksignore" <<'PY'
 import json, os, re, sys
 CRED = r'''(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'''
-TWIN = r'''\.(example(\.[^/]+)?|sample|template|dist)$'''
+TWIN = r'''(^|/)\.env\.example\.[^/]+$|\.(example|sample|template|dist)$'''
 try:
     r = json.load(open(sys.argv[1])) or []
 except Exception as e:

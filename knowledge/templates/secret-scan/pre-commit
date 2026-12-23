@@ -13,7 +13,7 @@ BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d8
 # the .example/.sample/.template/.dist twins pass. A deliberate exception (a test keystore): the line
 # `<path>:credential-file-committed:0` in .gitleaksignore, with a comment saying why.
 export CRED_PATHS='(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|backend-[^/.]+\.hcl|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx)|[^/]*\.tfstate(\.backup)?|tfplan[^/]*|[^/]*\.tfplan[^/]*|(group|host)_vars/[^/]+/vault(\.ya?ml)?)$'
-export CRED_TWINS='\.(example(\.[^/]+)?|sample|template|dist)$'
+export CRED_TWINS='(^|/)\.env\.example\.[^/]+$|\.(example|sample|template|dist)$'
 offenders=$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=d | awk '
   BEGIN { while ((getline l < ".gitleaksignore") > 0) if (l ~ /:(credential|env)-file-committed:[0-9]+$/) { sub(/:[a-z-]+:[0-9]+$/, "", l); ok[l] = 1 } }
   { gsub(/^"|"$/, "") }

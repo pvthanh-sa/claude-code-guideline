@@ -106,7 +106,7 @@ Two checks, and they catch different things. **Run both.**
 ### 1. Tracked paths — the class a content scanner cannot see
 
 ```bash
-git ls-files | grep -vE '\.(example(\.[^/]+)?|sample|template|dist)$' \
+git ls-files | grep -vE '(^|/)\.env\.example\.[^/]+$|\.(example|sample|template|dist)$' \
   | grep -nE '(^|/)(\.vault_pass(\.txt)?|\.env(\.[^/]+)?|\.mcp\.json|credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|/)(group|host)_vars/[^/]+/vault(\.ya?ml)?$|(^|/)backend-[^/.]+\.hcl$|\.(pem|key|p12|pfx|tfstate|tfstate\.backup)$|(^|/)(tfplan[^/]*|[^/]*\.tfplan[^/]*)$' \
   && echo "❌ a credential FILE is tracked — see the hook's remediation order" || echo "✅ no credential file tracked"
 ```
@@ -128,19 +128,26 @@ CFG=""; [ -f .gitleaks.toml ] && CFG="--config .gitleaks.toml"
 BL_IMG="ghcr.io/betterleaks/betterleaks:v1.10.1@sha256:f345c1ac502abc51ec334c3d815ad18a79fb1509555fc4496b2cb88e760681b3"   # same release as the hook and secret-scan.yml
 # A repo with no commits has no history to scan. `git .` / `detect` then examines ZERO BYTES
 # and prints "no leaks found" -- a green gate that looked at nothing. Scan the tree instead.
+set --
 if git rev-parse --verify HEAD >/dev/null 2>&1; then MODE=git; else MODE=dir; echo "note: no commits yet — scanning the working tree"; fi
+# Also read what a merge commit itself added: git log shows nothing for one. Only when this git knows the
+# option (2.35) — gitleaks exits 0 when git refuses its arguments.
+if [ "$MODE" = git ]; then
+  if git log -1 --diff-merges=remerge >/dev/null 2>&1; then set -- "--log-opts=--full-history --diff-merges=remerge --all"
+  else echo "WARN: git is older than 2.35 — what merge commits add is not scanned"; fi
+fi
 # A betterleaks binary counts from 1.10.0 within v1 (GHSA-93cv-92xc-php5; v2 changes the CLI) — same rule as the hook.
 bl_usable() { v=$(betterleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 1.1[0-9]*|1.[2-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
 # A gitleaks binary counts from 8.25.0 within v8 (.gitleaks.toml uses [[allowlists]], which older gitleaks ignores) — same rule as the hook.
 gl_usable() { v=$(gitleaks version 2>/dev/null | head -n1 | sed 's/^v//'); case "$v" in 8.2[5-9]*|8.[3-9][0-9]*) return 0 ;; *) return 1 ;; esac; }
 if command -v betterleaks >/dev/null 2>&1 && bl_usable; then
-  betterleaks "$MODE" . --redact $CFG
+  betterleaks "$MODE" . --redact $CFG "$@"
 elif command -v gitleaks >/dev/null 2>&1 && gl_usable; then
-  if [ "$MODE" = git ]; then gitleaks detect --no-banner --redact $CFG; else gitleaks dir . --no-banner --redact $CFG; fi
+  if [ "$MODE" = git ]; then gitleaks detect --no-banner --redact $CFG "$@"; else gitleaks dir . --no-banner --redact $CFG; fi
 elif command -v docker >/dev/null 2>&1 && docker image inspect "$BL_IMG" >/dev/null 2>&1; then
   # No PATH binary but the Docker image is pulled — run betterleaks through it.
   # -u matches host ownership (avoids git "dubious ownership"); repo mounted at /repo.
-  docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact $CFG
+  docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo "$BL_IMG" "$MODE" . --redact $CFG "$@"
 else
   echo "❌ no scanner — install a binary, or: docker pull $BL_IMG (see $TPL/README.md)"; exit 1
 fi
